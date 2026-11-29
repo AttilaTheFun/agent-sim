@@ -27,7 +27,7 @@
 #include <unistd.h>
 
 extern void _simple_dprintf(int fd, const char* format, ...);
-extern long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr) __asm__("___linux_syscall");
+extern long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr);
 // Darling's emulation of XNU's system calls and Mach traps (libsystem_kernel, linked into dyld), by number
 extern void* __bsd_syscall_table[];
 extern void* __mach_syscall_table[128];
