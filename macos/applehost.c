@@ -567,16 +567,22 @@ __attribute__((noreturn, naked)) static void enter(uint64_t entry, uint64_t sp, 
 // not Apple's (not arm64e) or the root has no baked cache: Darling's dyld then loads it as ever.
 void darling_apple_host(const struct mach_header_64* program, const char** argv)
 {
-	if (program->cputype != CPU_TYPE_ARM64 || (program->cpusubtype & 0xffffff) != CPU_SUBTYPE_ARM64E)
-		return;
-	if (access(BAKED "/map.txt", R_OK) != 0)
-		return;
 	const char** envp = argv;
 	while (*envp)
 		envp++;
 	for (envp++; *envp; envp++)
 		if (strncmp(*envp, "APPLEHOST_VERBOSE=", 18) == 0)
 			verbose = true;
+	if (verbose)
+		_simple_dprintf(2, "applehost: %s: cpu type 0x%x subtype 0x%x\n", argv[0], program->cputype, program->cpusubtype);
+	if (program->cputype != CPU_TYPE_ARM64 || (program->cpusubtype & 0xffffff) != CPU_SUBTYPE_ARM64E)
+		return;
+	if (access(BAKED "/map.txt", R_OK) != 0)
+	{
+		if (verbose)
+			_simple_dprintf(2, "applehost: no " BAKED "/map.txt\n");
+		return;
+	}
 	if (!map_cache())
 	{
 		_simple_dprintf(2, "applehost: cannot map the dyld cache of " BAKED "\n");
