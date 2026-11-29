@@ -96,6 +96,19 @@ static int mldr_subtype_rank(uint32_t subtype)
 enum mldr_fat_result mldr_fat_select(""", 1)
 open(p, 'w').write(s)
 PY
+# mldr: Darling's dyld from Darling's own tree, whatever the root holds at /usr/lib/dyld (Apple's, in an Apple root:
+# run natively it would make XNU's system calls to Linux)
+grep -q "Darling's dyld, from Darling's own tree" "$D/src/startup/mldr/loader.c" || python3 - "$D/src/startup/mldr/loader.c" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "				load(path, header.cputype, true, NULL, lr);"
+assert s.count(old) == 1
+s = s.replace(old, """				// Darling's dyld, from Darling's own tree: the root's /usr/lib/dyld may be Apple's (applehost maps that one)
+				path = (char*) INSTALL_PREFIX "/libexec/darling/usr/lib/dyld";
+				load(path, CPU_TYPE_ARM64 == header.cputype ? header.cputype : header.cputype, true, NULL, lr);""")
+open(p, 'w').write(s)
+PY
 cd "$D/build" && ninja system_loader mldr darlingserver darling 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
 put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }
