@@ -28,7 +28,27 @@ unsigned long __applehost_bsd_syscall_count(void)
 }
 C
 # darlingserver: DARLING_LOWER_PATH, the prefix's lower layer (Apple's system volume) where it is not Darling's own tree
-grep -q DARLING_LOWER_PATH "$D/src/startup/launcher-env.c" || sed -i 's|^\t"DSERVER_INIT",$|\t"DSERVER_INIT",\n\t"DARLING_LOWER_PATH",|' "$D/src/startup/launcher-env.c"
+grep -q DARLING_LOWER_PATH "$D/src/startup/launcher-env.c" || sed -i 's|^\t"DSERVER_INIT",$|\t"DSERVER_INIT",\n\t"DARLING_LOWER_PATH",\n\t"DSERVER_INIT_LOG",\n\t"APPLEHOST_VERBOSE",|' "$D/src/startup/launcher-env.c"
+# DSERVER_INIT_LOG: where the first process's output goes (a file of the host), instead of nowhere
+grep -q DSERVER_INIT_LOG "$D/src/external/darlingserver/src/darlingserver.cpp" || python3 - "$D/src/external/darlingserver/src/darlingserver.cpp" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = """	dup2(fd, STDIN_FILENO);
+	dup2(fd, STDOUT_FILENO);
+	dup2(fd, STDERR_FILENO);
+"""
+assert old in s
+s = s.replace(old, """	dup2(fd, STDIN_FILENO);
+	const char* log = getenv("DSERVER_INIT_LOG");
+	int out = (log && log[0] == '/') ? open(log, O_WRONLY | O_CREAT | O_APPEND, 0644) : -1;
+	dup2(out >= 0 ? out : fd, STDOUT_FILENO);
+	dup2(out >= 0 ? out : fd, STDERR_FILENO);
+	if (out > STDERR_FILENO)
+		close(out);
+""", 1)
+open(p, 'w').write(s)
+PY
 grep -q DARLING_LOWER_PATH "$D/src/external/darlingserver/src/darlingserver.cpp" || python3 - "$D/src/external/darlingserver/src/darlingserver.cpp" <<'PY'
 import sys
 p = sys.argv[1]

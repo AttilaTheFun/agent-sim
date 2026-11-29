@@ -14,12 +14,13 @@ OUT=$(mktemp /tmp/macos-init.XXXXXX)
 	echo 'echo "INIT-DONE $?"'
 } > "$OUT.sh"
 chmod 755 "$OUT.sh"
-DARLING_LOWER_PATH=$ROOT DSERVER_INIT=/Volumes/SystemRoot$OUT.sh APPLEHOST_VERBOSE=${APPLEHOST_VERBOSE:-} timeout "$WAIT" darling shell true > "$OUT.launcher" 2>&1 &
+DARLING_LOWER_PATH=$ROOT DSERVER_INIT_LOG=$OUT.log DSERVER_INIT=/Volumes/SystemRoot$OUT.sh APPLEHOST_VERBOSE=${APPLEHOST_VERBOSE:-} timeout "$WAIT" darling shell true > "$OUT.launcher" 2>&1 &
 for i in $(seq "$WAIT"); do
 	grep -q INIT-DONE "$OUT" 2>/dev/null && break
 	sleep 1
 done
 cat "$OUT"
+[ -s "$OUT.log" ] && { echo "--- the first process's own output:"; tail -${LOG_LINES:-60} "$OUT.log"; }
 grep -q INIT-DONE "$OUT" || { echo "run-init: the script did not finish in $WAIT s; the launcher said:"; tail -5 "$OUT.launcher"; }
 pkill -f "darlingserver $DPREFIX" 2>/dev/null
-rm -f "$OUT" "$OUT.launcher" "$OUT.sh"
+rm -f "$OUT" "$OUT.launcher" "$OUT.sh" "$OUT.log"
