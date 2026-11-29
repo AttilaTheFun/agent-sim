@@ -27,5 +27,37 @@ unsigned long __applehost_bsd_syscall_count(void)
 	return sizeof(__bsd_syscall_table) / sizeof(__bsd_syscall_table[0]);
 }
 C
-cd "$D/build" && ninja system_loader 2>&1 | tail -15
-find "$D/build" -name dyld -path '*external/dyld*' -type f | head -3
+# mldr: of a universal file's arm64 slices, arm64e before the ones it does not know (macOS 27's files carry a third
+# slice, subtype 12, after arm64e; "the last one" took it)
+grep -q mldr_subtype_rank "$D/src/startup/mldr/fat_slice.c" || python3 - "$D/src/startup/mldr/fat_slice.c" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = """		if (native != 0 && s.cputype == native)
+		{
+			native_best = s;
+			have_native = 1;
+		}"""
+assert old in s
+s = s.replace(old, """		if (native != 0 && s.cputype == native)
+		{
+			if (!have_native || mldr_subtype_rank(s.cpusubtype) >= mldr_subtype_rank(native_best.cpusubtype))
+				native_best = s;
+			have_native = 1;
+		}""", 1)
+s = s.replace("enum mldr_fat_result mldr_fat_select(", """// arm64e (2) first, then the plain subtypes (0, 1), then any other
+static int mldr_subtype_rank(uint32_t subtype)
+{
+	subtype &= 0xffffff;
+	return subtype == 2 ? 3 : subtype <= 1 ? 2 : 1;
+}
+
+enum mldr_fat_result mldr_fat_select(""", 1)
+open(p, 'w').write(s)
+PY
+cd "$D/build" && ninja system_loader mldr 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
+# installed by rename: running processes keep the files they mapped
+for f in src/external/dyld/dyld:usr/lib/dyld src/startup/mldr/mldr:usr/libexec/darling/mldr; do
+	cp "$D/build/${f%%:*}" "/usr/local/libexec/darling/${f##*:}.new" && mv "/usr/local/libexec/darling/${f##*:}.new" "/usr/local/libexec/darling/${f##*:}"
+done
+ls -la /usr/local/libexec/darling/usr/lib/dyld /usr/local/libexec/darling/usr/libexec/darling/mldr
