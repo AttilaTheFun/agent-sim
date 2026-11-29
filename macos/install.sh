@@ -27,6 +27,27 @@ unsigned long __applehost_bsd_syscall_count(void)
 	return sizeof(__bsd_syscall_table) / sizeof(__bsd_syscall_table[0]);
 }
 C
+# darlingserver: DARLING_LOWER_PATH, the prefix's lower layer (Apple's system volume) where it is not Darling's own tree
+grep -q DARLING_LOWER_PATH "$D/src/startup/launcher-env.c" || sed -i 's|^\t"DSERVER_INIT",$|\t"DSERVER_INIT",\n\t"DARLING_LOWER_PATH",|' "$D/src/startup/launcher-env.c"
+grep -q DARLING_LOWER_PATH "$D/src/external/darlingserver/src/darlingserver.cpp" || python3 - "$D/src/external/darlingserver/src/darlingserver.cpp" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+n = s.count('"lowerdir=" + DarlingServer::Config::libexecPath()')
+assert n >= 1
+s = s.replace('"lowerdir=" + DarlingServer::Config::libexecPath()', '"lowerdir=" + lowerPath()')
+s = s.replace('optionPathsArePlain({ DarlingServer::Config::libexecPath(),', 'optionPathsArePlain({ lowerPath(),')
+anchor = "static FsMode resolveFsMode("
+assert anchor in s
+s = s.replace(anchor, """// The prefix's lower layer: Darling's own tree, or (DARLING_LOWER_PATH) another root, such as Apple's system volume
+static std::string lowerPath() {
+	const char* lower = getenv("DARLING_LOWER_PATH");
+	return (lower && lower[0] == '/') ? std::string(lower) : DarlingServer::Config::libexecPath();
+}
+
+""" + anchor, 1)
+open(p, 'w').write(s)
+PY
 # mldr: of a universal file's arm64 slices, arm64e before the ones it does not know (macOS 27's files carry a third
 # slice, subtype 12, after arm64e; "the last one" took it)
 grep -q mldr_subtype_rank "$D/src/startup/mldr/fat_slice.c" || python3 - "$D/src/startup/mldr/fat_slice.c" <<'PY'
@@ -55,9 +76,13 @@ static int mldr_subtype_rank(uint32_t subtype)
 enum mldr_fat_result mldr_fat_select(""", 1)
 open(p, 'w').write(s)
 PY
-cd "$D/build" && ninja system_loader mldr 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
+cd "$D/build" && ninja system_loader mldr darlingserver darling 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
-for f in src/external/dyld/dyld:usr/lib/dyld src/startup/mldr/mldr:usr/libexec/darling/mldr; do
-	cp "$D/build/${f%%:*}" "/usr/local/libexec/darling/${f##*:}.new" && mv "/usr/local/libexec/darling/${f##*:}.new" "/usr/local/libexec/darling/${f##*:}"
-done
+put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }
+put "$D/build/src/external/dyld/dyld" /usr/local/libexec/darling/usr/lib/dyld
+put "$D/build/src/startup/mldr/mldr" /usr/local/libexec/darling/usr/libexec/darling/mldr
+S=$(find "$D/build/src/external/darlingserver" -maxdepth 2 -name darlingserver -type f | head -1)
+[ -n "$S" ] && put "$S" /usr/local/bin/darlingserver
+L=$(find "$D/build/src/startup" -maxdepth 1 -name darling -type f | head -1)
+[ -n "$L" ] && put "$L" /usr/local/bin/darling && chmod 4755 /usr/local/bin/darling
 ls -la /usr/local/libexec/darling/usr/lib/dyld /usr/local/libexec/darling/usr/libexec/darling/mldr
