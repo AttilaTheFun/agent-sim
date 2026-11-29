@@ -1,0 +1,611 @@
+// applehost: Apple's own macOS userland on Darling's kernel emulation.
+//
+// Part of Darling's dyld (built into it by patches/darling-arm64; this file is linked as darling/src/applehost.c).
+// Darling runs a macOS program with its own dyld and its own libSystem. A program of Apple's macOS itself (arm64e,
+// from a restore image) needs Apple's dyld and Apple's dyld shared cache instead, which hold Apple's libSystem and
+// call the kernel themselves (`svc #0x80`). When the root has a baked cache (dscbake), Darling's dyld does not load
+// the program: it stays in the process as its kernel. It
+//
+//   - maps the baked cache at the cache's own address, as a Mac's kernel has it mapped in every process;
+//   - maps Apple's dyld (/usr/lib/dyld's arm64e slice) as a Mac's kernel does at exec;
+//   - has Linux deliver every system call made by Apple's code (a seccomp filter on the caller's address) as a
+//     SIGSYS, whose handler runs the call in Darling's emulation and answers as XNU does;
+//   - jumps to Apple's dyld with the stack mldr built.
+//
+// The thread register: Apple's code reads its thread's TSD base from TPIDRRO_EL0, which Linux leaves zero. dscbake
+// (and patch_code here, for images outside the cache) turned those reads into reads of TPIDR_EL0, so TPIDR_EL0 holds
+// the Darwin TSD base while Apple's code runs and Linux's thread pointer (glibc's, which mldr's native side needs)
+// while the handler does. The handler finds its thread's two values by Linux thread ID.
+#include <fcntl.h>
+#include <mach-o/fat.h>
+#include <mach-o/loader.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+extern void _simple_dprintf(int fd, const char* format, ...);
+extern long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr) __asm__("___linux_syscall");
+// Darling's emulation of XNU's system calls and Mach traps (libsystem_kernel, linked into dyld), by number
+extern void* __bsd_syscall_table[];
+extern void* __mach_syscall_table[128];
+extern unsigned long __applehost_bsd_syscall_count(void);
+extern void sys_thread_set_tsd_base(void* base, int unused);
+extern uint64_t mach_absolute_time(void);
+extern uint64_t mach_continuous_time(void);
+
+#define BAKED "/System/Library/dyld/baked"
+#define APPLE_DYLD_BASE 0x17e000000ULL
+// Apple's code lives in [4 GB, 64 GB): the program, Apple's dyld, the cache, and what the emulation maps for them.
+// Darling's dyld (this code) is at 64 GB, mldr and Linux's libraries far above.
+#define TRAP_LOW_GB 1
+#define TRAP_HIGH_GB 16
+
+// Linux, arm64
+#define LINUX_NR_rt_sigaction 134
+#define LINUX_NR_prctl 167
+#define LINUX_NR_gettid 178
+#define LINUX_SIGSYS 31
+#define LINUX_SA_SIGINFO 4
+#define LINUX_PR_SET_NO_NEW_PRIVS 38
+#define LINUX_PR_SET_SECCOMP 22
+#define LINUX_SECCOMP_MODE_FILTER 2
+#define SECCOMP_RET_TRAP 0x00030000u
+#define SECCOMP_RET_ALLOW 0x7fff0000u
+
+struct linux_sigaction
+{
+	void* handler;
+	unsigned long flags;
+	void* restorer;
+	unsigned long mask;
+};
+
+struct sock_filter
+{
+	uint16_t code;
+	uint8_t jt, jf;
+	uint32_t k;
+};
+
+struct sock_fprog
+{
+	uint16_t len;
+	struct sock_filter* filter;
+};
+
+// the signal frame's registers (Linux arm64: ucontext's uc_mcontext is at 176)
+struct linux_mcontext
+{
+	uint64_t fault_address;
+	uint64_t x[31];
+	uint64_t sp, pc, pstate;
+};
+#define MCONTEXT(uc) ((struct linux_mcontext*) ((char*) (uc) + 176))
+#define PSTATE_C (1ull << 29)
+
+// Each thread's two thread pointers
+struct thread_entry
+{
+	long tid; // 0: free
+	uint64_t native_tp;
+	uint64_t apple_tsd;
+};
+#define THREADS 4096
+static struct thread_entry threads[THREADS];
+static uint64_t zero_tsd[512]; // a thread's TSD before its libpthread sets one: reads answer zero
+
+static bool verbose;
+static uint64_t cache_base;
+
+static inline uint64_t get_tp(void)
+{
+	uint64_t tp;
+	__asm__ volatile("mrs %0, tpidr_el0" : "=r"(tp));
+	return tp;
+}
+
+static inline void set_tp(uint64_t tp)
+{
+	__asm__ volatile("msr tpidr_el0, %0" : : "r"(tp));
+}
+
+static struct thread_entry* thread_entry(long tid, bool make)
+{
+	unsigned i = (unsigned) (((unsigned long) tid * 0x9E3779B97F4A7C15ul) >> 52);
+	for (unsigned n = 0; n < THREADS; n++, i = (i + 1) % THREADS)
+	{
+		if (threads[i].tid == tid)
+			return &threads[i];
+		if (threads[i].tid == 0)
+		{
+			if (!make)
+				return NULL;
+			long expected = 0;
+			if (__atomic_compare_exchange_n(&threads[i].tid, &expected, tid, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+				return &threads[i];
+		}
+	}
+	return NULL;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// System calls from Apple's code
+
+// XNU's numbers
+#define SYS_fork 2
+#define SYS_pipe 42
+#define SYS_vfork 66
+#define SYS_shared_region_check_np 294
+#define PLATFORM_SYSCALL 0x80000000u
+#define MACH_ARM_TRAP_ABSTIME (-3)
+#define MACH_ARM_TRAP_CONTTIME (-4)
+
+typedef long (*call9)(long, long, long, long, long, long, long, long, long);
+
+static long bsd(long nr, long* a)
+{
+	if (nr <= 0 || nr >= (long) __applehost_bsd_syscall_count() || !__bsd_syscall_table[nr])
+	{
+		_simple_dprintf(2, "applehost: BSD system call %ld is not emulated\n", nr);
+		return -78; // ENOSYS
+	}
+	return ((call9) __bsd_syscall_table[nr])(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+}
+
+static long mach(long nr, long* a)
+{
+	if (nr <= 0 || nr >= 128 || !__mach_syscall_table[nr])
+	{
+		_simple_dprintf(2, "applehost: Mach trap %ld is not emulated\n", nr);
+		return 0x10000003; // MACH_SEND_INVALID_DEST, what an unknown trap answers
+	}
+	return ((call9) __mach_syscall_table[nr])(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+}
+
+static void answer(struct linux_mcontext* mc, long ret)
+{
+	if (ret < 0 && ret >= -4095)
+	{
+		mc->x[0] = -ret;
+		mc->pstate |= PSTATE_C;
+	}
+	else
+	{
+		mc->x[0] = ret;
+		mc->pstate &= ~PSTATE_C;
+	}
+}
+
+static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
+{
+	long nr = (int) mc->x[16];
+	long args[9];
+	memcpy(args, &mc->x[0], 9 * sizeof(long));
+	if (nr == 0) // syscall(2): the number is the first argument
+	{
+		nr = args[0];
+		memmove(&args[0], &args[1], 8 * sizeof(long));
+	}
+	if (verbose)
+		_simple_dprintf(2, "applehost: bsd %ld (%lx, %lx, %lx, %lx) from %llx\n", nr, args[0], args[1], args[2], args[3], mc->pc - 4);
+	long ret;
+	switch (nr)
+	{
+	case SYS_shared_region_check_np:
+		// the cache is mapped, at its own address
+		if (args[0])
+			*(uint64_t*) args[0] = cache_base;
+		ret = 0;
+		break;
+	case SYS_pipe:
+	{
+		// XNU answers both descriptors in registers
+		int fds[2] = { -1, -1 };
+		args[0] = (long) fds;
+		ret = bsd(nr, args);
+		if (ret >= 0)
+		{
+			ret = fds[0];
+			mc->x[1] = fds[1];
+		}
+		break;
+	}
+	case SYS_fork:
+	case SYS_vfork:
+		ret = bsd(nr, args);
+		if (ret == 0)
+		{
+			// the child: its one thread has a new Linux ID, and XNU says "child" in x1
+			long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
+			struct thread_entry* child = thread_entry(tid, true);
+			child->native_tp = t->native_tp;
+			child->apple_tsd = t->apple_tsd;
+			mc->x[1] = 1;
+		}
+		else if (ret > 0)
+			mc->x[1] = 0;
+		break;
+	default:
+		ret = bsd(nr, args);
+		break;
+	}
+	if (verbose)
+		_simple_dprintf(2, "applehost: bsd %ld = %ld\n", nr, ret);
+	answer(mc, ret);
+}
+
+static void sigsys(int sig, void* info, void* uc)
+{
+	struct linux_mcontext* mc = MCONTEXT(uc);
+	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
+	struct thread_entry* t = thread_entry(tid, false);
+	if (!t)
+	{
+		_simple_dprintf(2, "applehost: a system call from a thread applehost does not know (Linux thread %ld)\n", tid);
+		linux_syscall(1, 0, 0, 0, 0, 0, 94); // exit_group
+	}
+	set_tp(t->native_tp);
+	int nr = (int) mc->x[16];
+	if ((uint32_t) nr == PLATFORM_SYSCALL)
+	{
+		switch (mc->x[3])
+		{
+		case 0: // sys_icache_invalidate(start, length)
+			__builtin___clear_cache((char*) mc->x[0], (char*) mc->x[0] + mc->x[1]);
+			mc->x[0] = 0;
+			break;
+		case 1: // sys_dcache_flush
+			mc->x[0] = 0;
+			break;
+		case 2: // thread_set_cthread_self
+			t->apple_tsd = mc->x[0];
+			sys_thread_set_tsd_base((void*) mc->x[0], 0);
+			mc->x[0] = 0;
+			break;
+		case 3: // thread_get_cthread_self
+			mc->x[0] = t->apple_tsd;
+			break;
+		default:
+			_simple_dprintf(2, "applehost: platform system call %llu is not known\n", mc->x[3]);
+			mc->x[0] = -1;
+		}
+	}
+	else if (nr == MACH_ARM_TRAP_ABSTIME)
+		mc->x[0] = mach_absolute_time();
+	else if (nr == MACH_ARM_TRAP_CONTTIME)
+		mc->x[0] = mach_continuous_time();
+	else if (nr < 0)
+	{
+		long args[9];
+		memcpy(args, &mc->x[0], 9 * sizeof(long));
+		if (verbose)
+			_simple_dprintf(2, "applehost: mach %d (%lx, %lx, %lx, %lx)\n", -nr, args[0], args[1], args[2], args[3]);
+		mc->x[0] = mach(-nr, args);
+		if (verbose)
+			_simple_dprintf(2, "applehost: mach %d = %llx\n", -nr, mc->x[0]);
+	}
+	else
+		unix_syscall(mc, t);
+	set_tp(t->apple_tsd);
+}
+
+static bool trap_system_calls(void)
+{
+	struct linux_sigaction sa = { .handler = sigsys, .flags = LINUX_SA_SIGINFO };
+	long r = linux_syscall(LINUX_SIGSYS, (long) &sa, 0, 8, 0, 0, LINUX_NR_rt_sigaction);
+	if (r != 0)
+	{
+		_simple_dprintf(2, "applehost: cannot handle SIGSYS: %ld\n", r);
+		return false;
+	}
+	// the upper half of the caller's address, in GB/4: trap [TRAP_LOW_GB * 4 GB, TRAP_HIGH_GB * 4 GB)
+	static struct sock_filter filter[] = {
+		{ 0x20, 0, 0, 12 },                  // A = instruction_pointer >> 32
+		{ 0x35, 0, 2, TRAP_LOW_GB },         // A >= low ? next : allow
+		{ 0x35, 1, 0, TRAP_HIGH_GB },        // A >= high ? allow : trap
+		{ 0x06, 0, 0, SECCOMP_RET_TRAP },
+		{ 0x06, 0, 0, SECCOMP_RET_ALLOW },
+	};
+	struct sock_fprog prog = { .len = sizeof(filter) / sizeof(filter[0]), .filter = filter };
+	r = linux_syscall(LINUX_PR_SET_SECCOMP, LINUX_SECCOMP_MODE_FILTER, (long) &prog, 0, 0, 0, LINUX_NR_prctl);
+	if (r != 0)
+	{
+		// not root in its user namespace: a filter then needs no_new_privs
+		linux_syscall(LINUX_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0, LINUX_NR_prctl);
+		r = linux_syscall(LINUX_PR_SET_SECCOMP, LINUX_SECCOMP_MODE_FILTER, (long) &prog, 0, 0, 0, LINUX_NR_prctl);
+	}
+	if (r != 0)
+	{
+		_simple_dprintf(2, "applehost: cannot install the system call filter: %ld\n", r);
+		return false;
+	}
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Code outside the cache: the same rewrites dscbake makes
+
+static void patch_words(uint32_t* words, uint64_t count)
+{
+	for (uint64_t i = 0; i < count; i++)
+	{
+		uint32_t w = words[i];
+		if ((w & ~0x1fu) == 0xd53bd060) // mrs xN, tpidrro_el0 -> mrs xN, tpidr_el0
+			words[i] = 0xd53bd040 | (w & 0x1f);
+		else if ((w & ~0x1fu) == 0xd53bd040) // mrs xN, tpidr_el0 (the CPU number) -> mov xN, #0
+			words[i] = 0xd2800000 | (w & 0x1f);
+	}
+}
+
+// the sections of instructions of a mapped image; writable_text: its __TEXT is still writable (else made so, and back)
+static void patch_image(const struct mach_header_64* mh, uint64_t slide, bool writable_text)
+{
+	const struct load_command* lc = (const struct load_command*) (mh + 1);
+	for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
+	{
+		if (lc->cmd != LC_SEGMENT_64)
+			continue;
+		const struct segment_command_64* seg = (const struct segment_command_64*) lc;
+		const struct section_64* sect = (const struct section_64*) (seg + 1);
+		for (uint32_t j = 0; j < seg->nsects; j++, sect++)
+		{
+			if (!(sect->flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) || sect->size == 0)
+				continue;
+			uint64_t start = sect->addr + slide;
+			uint64_t page = start & ~0x3fffULL, end = (start + sect->size + 0x3fff) & ~0x3fffULL;
+			if (!writable_text && mprotect((void*) page, end - page, PROT_READ | PROT_WRITE) != 0)
+			{
+				_simple_dprintf(2, "applehost: cannot make %.16s writable\n", sect->sectname);
+				continue;
+			}
+			patch_words((uint32_t*) start, sect->size / 4);
+			if (!writable_text)
+				mprotect((void*) page, end - page, PROT_READ | PROT_EXEC);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The cache
+
+static uint64_t hex(const char** p)
+{
+	uint64_t v = 0;
+	const char* s = *p;
+	while (*s == ' ')
+		s++;
+	if (s[0] == '0' && s[1] == 'x')
+		s += 2;
+	for (;; s++)
+	{
+		int d = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 : -1;
+		if (d < 0)
+			break;
+		v = v * 16 + d;
+	}
+	*p = s;
+	return v;
+}
+
+static bool map_cache(void)
+{
+	static char text[64 * 1024];
+	int fd = open(BAKED "/map.txt", O_RDONLY);
+	if (fd < 0)
+		return false;
+	ssize_t n = read(fd, text, sizeof(text) - 1);
+	close(fd);
+	if (n <= 0)
+		return false;
+	text[n] = 0;
+	uint64_t dynamic = 0, dynamic_size = 0;
+	int mapped = 0;
+	for (const char* line = text; *line;)
+	{
+		const char* end = strchr(line, '\n');
+		if (!end)
+			end = line + strlen(line);
+		if (strncmp(line, "map ", 4) == 0)
+		{
+			char path[256] = BAKED "/";
+			const char* p = line + 4;
+			size_t len = strlen(path);
+			while (*p != ' ' && len < sizeof(path) - 1)
+				path[len++] = *p++;
+			path[len] = 0;
+			uint64_t offset = hex(&p), address = hex(&p), size = hex(&p), init = hex(&p);
+			int file = open(path, O_RDONLY);
+			if (file < 0)
+			{
+				_simple_dprintf(2, "applehost: cannot open %s\n", path);
+				return false;
+			}
+			void* at = mmap((void*) address, size, (int) init & 7, MAP_FIXED | MAP_PRIVATE, file, offset);
+			close(file);
+			if (at != (void*) address)
+			{
+				_simple_dprintf(2, "applehost: cannot map %s at 0x%llx\n", path, address);
+				return false;
+			}
+			mapped++;
+		}
+		else if (strncmp(line, "base ", 5) == 0)
+		{
+			const char* p = line + 5;
+			cache_base = hex(&p);
+		}
+		else if (strncmp(line, "dynamic ", 8) == 0)
+		{
+			const char* p = line + 8;
+			dynamic = hex(&p);
+			dynamic_size = hex(&p);
+		}
+		line = *end ? end + 1 : end;
+	}
+	if (!cache_base || !mapped)
+		return false;
+	// the cache's dynamic data, which the first dyld of a Mac writes for the others: which file the cache is
+	if (dynamic && dynamic_size >= 0x4000)
+	{
+		char* d = mmap((void*) dynamic, 0x4000, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (d == (char*) dynamic)
+		{
+			struct stat st;
+			memcpy(d, "dyld_data    v3", 16);
+			if (stat(BAKED "/dyld_shared_cache_arm64e", &st) == 0)
+			{
+				uint32_t fsid[2] = { (uint32_t) st.st_dev, 0 };
+				uint64_t inode = st.st_ino;
+				memcpy(d + 16, fsid, 8);
+				memcpy(d + 24, &inode, 8);
+			}
+			uint32_t path_offset = 80;
+			memcpy(d + 36, &path_offset, 4);
+			strlcpy(d + 80, BAKED "/dyld_shared_cache_arm64e", 0x4000 - 80);
+			mprotect(d, 0x4000, PROT_READ);
+		}
+	}
+	if (verbose)
+		_simple_dprintf(2, "applehost: the cache is mapped at 0x%llx (%d mappings)\n", cache_base, mapped);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Apple's dyld
+
+// maps the arm64e slice of a dyld at APPLE_DYLD_BASE; its entry point, or 0
+static uint64_t map_apple_dyld(const char* path)
+{
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return 0;
+	uint64_t slice = 0;
+	struct fat_header fat;
+	if (pread(fd, &fat, sizeof(fat), 0) != sizeof(fat))
+		goto fail;
+	if (fat.magic == OSSwapInt32(FAT_MAGIC))
+	{
+		bool found = false;
+		for (uint32_t i = 0; i < OSSwapInt32(fat.nfat_arch) && !found; i++)
+		{
+			struct fat_arch arch;
+			if (pread(fd, &arch, sizeof(arch), sizeof(fat) + i * sizeof(arch)) != sizeof(arch))
+				goto fail;
+			if (OSSwapInt32(arch.cputype) == CPU_TYPE_ARM64 && (OSSwapInt32(arch.cpusubtype) & 0xffffff) == CPU_SUBTYPE_ARM64E)
+			{
+				slice = OSSwapInt32(arch.offset);
+				found = true;
+			}
+		}
+		if (!found)
+			goto fail;
+	}
+	static char commands[32 * 1024];
+	struct mach_header_64 mh;
+	if (pread(fd, &mh, sizeof(mh), slice) != sizeof(mh) || mh.magic != MH_MAGIC_64 || mh.filetype != MH_DYLINKER
+		|| mh.sizeofcmds > sizeof(commands) || pread(fd, commands, mh.sizeofcmds, slice + sizeof(mh)) != mh.sizeofcmds)
+		goto fail;
+	uint64_t entry = 0;
+	const struct load_command* lc = (const struct load_command*) commands;
+	for (uint32_t i = 0; i < mh.ncmds; i++, lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
+	{
+		if (lc->cmd == LC_SEGMENT_64)
+		{
+			const struct segment_command_64* seg = (const struct segment_command_64*) lc;
+			if (seg->vmsize == 0)
+				continue;
+			uint64_t size = (seg->vmsize + 0x3fff) & ~0x3fffULL;
+			// writable while it is filled and patched; its own protection afterwards
+			char* at = mmap((void*) (APPLE_DYLD_BASE + seg->vmaddr), size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+			if (at != (char*) (APPLE_DYLD_BASE + seg->vmaddr))
+				goto fail;
+			if (seg->filesize && pread(fd, at, seg->filesize, slice + seg->fileoff) != (ssize_t) seg->filesize)
+				goto fail;
+		}
+		else if (lc->cmd == LC_UNIXTHREAD)
+		{
+			// arm_thread_state64: flavor, count, x0-x28, fp, lr, sp, pc
+			const uint64_t* state = (const uint64_t*) ((const char*) lc + 16);
+			entry = APPLE_DYLD_BASE + state[32];
+		}
+	}
+	close(fd);
+	patch_image((const struct mach_header_64*) APPLE_DYLD_BASE, APPLE_DYLD_BASE, true);
+	lc = (const struct load_command*) commands;
+	for (uint32_t i = 0; i < mh.ncmds; i++, lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
+	{
+		if (lc->cmd != LC_SEGMENT_64)
+			continue;
+		const struct segment_command_64* seg = (const struct segment_command_64*) lc;
+		if (seg->vmsize)
+			mprotect((void*) (APPLE_DYLD_BASE + seg->vmaddr), (seg->vmsize + 0x3fff) & ~0x3fffULL, seg->initprot & 7);
+	}
+	return entry;
+fail:
+	close(fd);
+	return 0;
+}
+
+__attribute__((noreturn, naked)) static void enter(uint64_t entry, uint64_t sp, uint64_t tsd)
+{
+	__asm__("msr tpidr_el0, x2\n"
+			"mov sp, x1\n"
+			"mov x16, x0\n"
+			"mov x0, #0\n"
+			"mov x1, #0\n"
+			"mov x2, #0\n"
+			"mov x3, #0\n"
+			"mov x29, #0\n"
+			"mov x30, #0\n"
+			"br x16\n");
+}
+
+// Called by Darling's dyld once it can make system calls, before it looks at the program. Returns when the program is
+// not Apple's (not arm64e) or the root has no baked cache: Darling's dyld then loads it as ever.
+void darling_apple_host(const struct mach_header_64* program, const char** argv)
+{
+	if (program->cputype != CPU_TYPE_ARM64 || (program->cpusubtype & 0xffffff) != CPU_SUBTYPE_ARM64E)
+		return;
+	if (access(BAKED "/map.txt", R_OK) != 0)
+		return;
+	const char** envp = argv;
+	while (*envp)
+		envp++;
+	for (envp++; *envp; envp++)
+		if (strncmp(*envp, "APPLEHOST_VERBOSE=", 18) == 0)
+			verbose = true;
+	if (!map_cache())
+	{
+		_simple_dprintf(2, "applehost: cannot map the dyld cache of " BAKED "\n");
+		_exit(71);
+	}
+	uint64_t entry = map_apple_dyld(BAKED "/dyld");
+	if (!entry)
+		entry = map_apple_dyld("/usr/lib/dyld");
+	if (!entry)
+	{
+		_simple_dprintf(2, "applehost: no arm64e dyld at " BAKED "/dyld or /usr/lib/dyld\n");
+		_exit(71);
+	}
+	// the program itself (mldr mapped it): its own reads of the thread register
+	uint64_t slide = 0;
+	const struct load_command* lc = (const struct load_command*) (program + 1);
+	for (uint32_t i = 0; i < program->ncmds; i++, lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
+		if (lc->cmd == LC_SEGMENT_64 && strcmp(((const struct segment_command_64*) lc)->segname, "__TEXT") == 0)
+			slide = (uint64_t) program - ((const struct segment_command_64*) lc)->vmaddr;
+	patch_image(program, slide, false);
+
+	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
+	struct thread_entry* t = thread_entry(tid, true);
+	t->native_tp = get_tp();
+	t->apple_tsd = (uint64_t) zero_tsd;
+	if (!trap_system_calls())
+		_exit(71);
+	if (verbose)
+		_simple_dprintf(2, "applehost: Apple's dyld at 0x%llx, entry 0x%llx\n", APPLE_DYLD_BASE, entry);
+	// the stack as mldr built it: the program's header, argc, argv, envp, apple
+	enter(entry, (uint64_t) (argv - 2), t->apple_tsd);
+}
