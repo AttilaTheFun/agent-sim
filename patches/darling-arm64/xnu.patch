@@ -4041,9 +4041,18 @@ index bd94ac7..0110c12 100644
  	int linux_signum = signum_bsd_to_linux(signum);
  	if (linux_signum <= 0)
 diff --git a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
-index 347aee5..d98dd81 100644
+index 347aee58..20ceba73 100644
 --- a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
 +++ b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+@@ -562,7 +562,7 @@ static void install_sigexc_handler(int linux_signum, bool restart, bool onstack)
+ 	sa.sa_flags = LINUX_SA_RESTORER | LINUX_SA_SIGINFO;
+ 	if (restart)
+ 		sa.sa_flags |= LINUX_SA_RESTART;
+-	if (onstack)
++	if (onstack || SIGEXC_RED_ZONE != 0) // red zone: always the alternate stack
+ 		sa.sa_flags |= LINUX_SA_ONSTACK;
+ 	sa.sa_restorer = sig_restorer;
+ 
 @@ -829,7 +829,17 @@ static bool emulate_darling_tsd_read(const struct linux_siginfo* info, struct li
  	if (info->si_code != 1 /* ILL_ILLOPC */ || (uintptr_t)info->si_addr != (uintptr_t)regs->pc)
  		return false;
@@ -19720,6 +19729,30 @@ index c8f2499..d4cfd62 100644
 +				(timeout != NULL) ? &ts : NULL, NULL, cancelable);
 +	#endif
  }
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
+index 2ecf2fd3..1fa0569d 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
+@@ -67,6 +67,9 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
+ 
+ 		sigset_bsd_to_linux(&nsa->sa_mask, &sa.sa_mask);
+ 		sa.sa_flags = sigflags_bsd_to_linux(nsa->sa_flags) | LINUX_SA_RESTORER;
++#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm64__)
++		sa.sa_flags |= LINUX_SA_ONSTACK; // red zone: always the alternate stack
++#endif
+ 		sa.sa_restorer = sig_restorer;
+ 
+ 		ret = LINUX_SYSCALL(__NR_rt_sigaction, linux_signum,
+@@ -159,6 +162,9 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
+ 
+ 		sigset_bsd_to_linux(&nsa->sa_mask, &sa.sa_mask);
+ 		sa.sa_flags = sigflags_bsd_to_linux(nsa->sa_flags) | LINUX_SA_RESTORER;
++#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm64__)
++		sa.sa_flags |= LINUX_SA_ONSTACK; // red zone: always the alternate stack
++#endif
+ 		sa.sa_restorer = sig_restorer;
+ 	}
+ 
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigpending.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigpending.c
 index abcb1f8..dfbb90b 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigpending.c

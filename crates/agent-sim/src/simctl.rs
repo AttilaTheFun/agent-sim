@@ -34,7 +34,7 @@ fn phones() -> Result<Vec<Device>> {
                 .collect()
         })
         .unwrap_or_default();
-    found.sort_by_key(|d| arm64::number(d));
+    found.sort_by_key(arm64::number);
     Ok(found)
 }
 
@@ -259,9 +259,11 @@ fn launch(args: &[String]) -> Result<i32> {
             opts.push(format!("--stdout={}", device_view(p)));
         } else if let Some(p) = a.strip_prefix("--stderr=") {
             opts.push(format!("--stderr={}", device_view(p)));
-        } else if a == "--terminate-running-process" || a == "-w" || a == "--wait-for-debugger" {
-            opts.push(a.clone());
-        } else if a.starts_with("--console") {
+        } else if a == "--terminate-running-process"
+            || a == "-w"
+            || a == "--wait-for-debugger"
+            || a.starts_with("--console")
+        {
             opts.push(a.clone());
         } else {
             positional.push(a.clone());
