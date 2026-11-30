@@ -150,6 +150,8 @@ static void audit_tell(void);
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 static uint32_t big32(const uint8_t* p);
+extern unsigned char* CC_SHA1(const void* data, uint32_t length, unsigned char* digest);
+extern unsigned char* CC_SHA256(const void* data, uint32_t length, unsigned char* digest);
 
 // The emulation reads the calling thread's QoS from "its TSD" (when a workqueue thread parks), which is Apple's
 // libpthread's to keep, in Apple's TSD: copied into the kernel side's at every crossing. (Not pthread_self: Darling's
@@ -1605,6 +1607,43 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			}
 			__atomic_clear(&taken, __ATOMIC_RELEASE);
 		}
+		if (args[1] == 0 && args[2] && (uint64_t) args[3] >= 4)
+		{
+			// (operation 0, the signature's state: valid, signed, and the system's own, as everything here is)
+			ret = bsd(nr, args);
+			if (ret == 0)
+				*(uint32_t*) args[2] |= 0x24000001u; // CS_VALID | CS_PLATFORM_BINARY | CS_SIGNED
+			break;
+		}
+		if (args[1] == 5 && args[2] && (uint64_t) args[3] >= 20)
+		{
+			// (operation 5, the code directory's hash: 20 bytes of its SHA-256, or its SHA-1 for an old one)
+			static uint8_t directory[0x40000];
+			static char held;
+			char path[1024] = "";
+			const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
+			int pid = args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid();
+			long length = 0;
+			uint8_t hash[32];
+			while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
+				;
+			if (program_of(pid, path, sizeof(path)))
+				length = signature_blob(path, 0xfade0c02u, directory, sizeof(directory));
+			bool hashed = length >= 44 && (size_t) length <= sizeof(directory);
+			if (hashed && directory[37] == 1)
+				CC_SHA1(directory, (uint32_t) length, hash);
+			else if (hashed)
+				CC_SHA256(directory, (uint32_t) length, hash);
+			__atomic_clear(&held, __ATOMIC_RELEASE);
+			if (hashed)
+			{
+				memcpy((void*) args[2], hash, 20);
+				ret = 0;
+			}
+			else
+				ret = path[0] ? -2 : bsd(nr, args);
+			break;
+		}
 		if (args[1] == 11 || args[1] == 14)
 		{
 			// (operation 11, the signing identifier, and 14, the team's: strings of the signature's code directory,
@@ -1803,6 +1842,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	case SYS_proc_info:
 		if (args[0] == PROC_INFO_CALL_SET_DYLD_IMAGES)
 			ret = 0; // dyld tells the kernel where its image list is (for debuggers and crash reports): nothing keeps it here
+		else if (args[0] == 2 && args[2] == 30 && args[4] && args[5] >= 4)
+		{
+			// PROC_PIDPLATFORMINFO: the platform a process was built for. macOS (1), as everything here.
+			*(uint32_t*) args[4] = 1;
+			ret = 4;
+		}
 		else if (args[0] == 2 && args[2] == 18 && args[4] && args[5] >= 192)
 		{
 			// PROC_PIDT_BSDINFOWITHUNIQID: proc_bsdinfo (136 bytes) and proc_uniqidentifierinfo (56), from the two
