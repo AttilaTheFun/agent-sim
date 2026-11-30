@@ -452,17 +452,24 @@ static uint64_t* kernel_identity(uint64_t self)
 
 // From the emulation, as a new thread's first act on the kernel side (before the emulation keeps anything in "the
 // thread's TSD"): the kernel side's identity of a thread of Apple's libpthread, or of a workqueue thread.
-static void thread_adopt_hook(void* self, int workqueue)
+// (twice per thread: from mldr's new thread, where "the kernel" sets its TSD base, with that base (bit 2 of the
+// second argument); and from the emulation's thread wrapper, with the thread itself: nothing left to do by then.)
+static void thread_adopt_hook(void* thread, int how)
 {
-	if (!workqueue && ((uint64_t) self >= KERNEL_SIDE || !apple_thread_start))
+	bool workqueue = how & 1, base = how & 2;
+	uint64_t self = base ? (uint64_t) thread - apple_tsd_offset : (uint64_t) thread;
+	if (!apple_thread_start || (!workqueue && self >= KERNEL_SIDE))
 		return; // a thread of Darling's own libpthread
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, true);
 	if (!t)
 		return;
-	t->native_tp = get_tp();
+	uint64_t tp = get_tp();
+	if (!base && t->native_tp == tp && t->kernel_tsd && t->kernel_tsd[0] == self)
+		return;
+	t->native_tp = tp;
 	t->apple_tsd = (uint64_t) zero_tsd;
-	t->kernel_tsd = kernel_identity((uint64_t) self);
+	t->kernel_tsd = kernel_identity(self);
 }
 
 static struct thread_entry* adopt(uint64_t self, uint64_t apple_tsd)

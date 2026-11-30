@@ -114,6 +114,30 @@ void pthread_entry_point_wrapper(void* self, int thread_port, void* funptr,
 	sigexc_thread_setup();""", 1)
     open(p, "w").write(s)
 
+# (and that first thing is where mldr's new thread has "the kernel" set its TSD base: before it checks in with
+# darlingserver and asks for its port, which already keep things per thread)
+for name, workqueue in (("bsdthread_create.c", 0), ("workq_kernreturn.c", 1)):
+    p = src + "/xnu_syscall/bsd/impl/bsdthread/" + name
+    s = open(p).read()
+    if "applehost_set_tsd_base" not in s:
+        old = "static const struct darling_thread_create_callbacks callbacks = {"
+        assert old in s
+        s = s.replace(old, """extern void (*__darling_thread_adopt_hook)(void* self, int workqueue);
+
+// the TSD base "the kernel" gives a new thread: Darling's libpthread's, or, for applehost, the kernel side's own
+static void applehost_set_tsd_base(void* base, int unused)
+{
+	sys_thread_set_tsd_base(base, unused);
+	if (__darling_thread_adopt_hook)
+		__darling_thread_adopt_hook(base, %d | 2);
+}
+
+""" % workqueue + old, 1)
+        old = "	.thread_set_tsd_base = &sys_thread_set_tsd_base,"
+        assert old in s
+        s = s.replace(old, "	.thread_set_tsd_base = &applehost_set_tsd_base,", 1)
+        open(p, "w").write(s)
+
 p = src + "/xnu_syscall/bsd/bsd_syscall_table.c"
 s = open(p).read()
 if "thread_adopt" not in s and "__darling_applehost_interface" in s:
