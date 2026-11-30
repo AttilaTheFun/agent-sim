@@ -839,7 +839,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	switch (nr)
 	{
 	case SYS_madvise:
-		if (args[2] >= 5 && getenv("APPLEHOST_NO_MADVISE"))
+		if (args[2] >= 5 && access("/private/var/db/applehost-no-madvise", F_OK) == 0)
 		{
 			ret = 0; // (an experiment: MADV_FREE and the reusable advices left undone)
 			break;
