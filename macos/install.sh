@@ -355,6 +355,7 @@ if "mldr_load_high" not in s:
     open(p, "w").write(s)
 p = d + "/mldr.c"
 s = open(p).read()
+s = s.replace('		mldr_load_high = access("/System/Library/dyld/baked/map.txt", R_OK) == 0;', '		mldr_load_high = prctl(PR_GET_SECCOMP, 0, 0, 0, 0) == 2;')
 if "mldr_load_high" not in s:
     old = """	else
 		load(filename, 0, false, argv, &mldr_load_results);
@@ -362,7 +363,8 @@ if "mldr_load_high" not in s:
     assert old in s
     s = s.replace(old, """	else
 	{
-		mldr_load_high = access("/System/Library/dyld/baked/map.txt", R_OK) == 0;
+		// (started by one of Apple's programs: its system call filter is on this process already)
+		mldr_load_high = prctl(PR_GET_SECCOMP, 0, 0, 0, 0) == 2;
 		load(filename, 0, false, argv, &mldr_load_results);
 	}
 #else""", 1)
