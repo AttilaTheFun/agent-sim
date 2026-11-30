@@ -282,3 +282,14 @@ if used in s and ext in s and avail in s:
     s = s.replace(avail, avail + used.replace(" // x86Sim", ""), 1)
     s = s.replace("	if (vol & ATTR_VOL_QUOTA_SIZE)\n", ext.replace(" // x86Sim: packed as XNU does, right after the mount flags", "") + "	if (vol & ATTR_VOL_QUOTA_SIZE)\n", 1)
     open(p, "w").write(s)
+
+# A program started suspended (POSIX_SPAWN_START_SUSPENDED) is a stopped process on XNU, which SIGCONT sets going:
+# LaunchServices starts every application that way and has launchservicesd send the SIGCONT once the application is
+# on record. The emulation suspended the task instead, which only task_resume undoes, and the application never ran.
+p = src + "/linux_premigration/signal/sigexc.c"
+s = open(p).read()
+if "started suspended: a stopped process" not in s:
+    old = "		task_suspend(mach_task_self());\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "		LINUX_SYSCALL(__NR_kill, LINUX_SYSCALL(__NR_getpid), 19 /* SIGSTOP */); // started suspended: a stopped process\n")
+    open(p, "w").write(s)
