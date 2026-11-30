@@ -1605,6 +1605,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				memcpy(audit_mine + 36, &session, 4);
 			}
 			audit_store(true);
+			audit_tell();
 			ret = 0;
 		}
 		else
@@ -2401,6 +2402,25 @@ static void audit_write(const char* name, const uint8_t* info)
 	close(fd);
 }
 
+// The session's ID into the task's audit token, which darlingserver keeps and stamps on what the task sends
+// (task_set_info with a flavor of this project's: macos/install.sh). Servers know their callers' sessions by it.
+static void audit_tell(void)
+{
+	if (!kernel)
+		return;
+	long none[9] = { 0 };
+	uint32_t task = (uint32_t) mach(MACH_TRAP_task_self, none);
+	uint32_t reply_port = (uint32_t) mach(26 /* mach_reply_port */, none);
+	uint32_t message[24] = { 0x1513, 44, task, reply_port, 0, 3406 /* task_set_info */, 0, 1, 0x41554454, 1 };
+	memcpy(&message[10], audit_mine + 36, 4);
+	long send[9] = { (long) message, 3, 44, sizeof(message), reply_port, 0, 0, 0, 0 };
+	long r = mach(MACH_TRAP_mach_msg_overwrite, send);
+	if (verbose && (r != 0 || message[8] != 0))
+		LOG("applehost[%d]: the audit session was not taken: 0x%lx, 0x%x\n", trace_pid, r, message[8]);
+	long drop[9] = { task, reply_port, 1 /* the receive right */, -1 };
+	mach(19 /* mach_port_mod_refs */, drop);
+}
+
 static void audit_store(bool session_too)
 {
 	char name[32];
@@ -2446,6 +2466,7 @@ static void audit_resolve(void)
 	}
 	resolved_for = pid;
 	audit_known = true;
+	audit_tell();
 }
 
 // (when a program starts: process 1 empties the directory; every other finds its session)
@@ -2914,7 +2935,6 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 			verbose = true;
 	// (the root can ask too, for the processes launchd starts: it gives them an environment of their own and closes
 	// their descriptors. Their trace goes to a file of the host.)
-	audit_start();
 	bool by_root = !verbose && access("/private/var/db/applehost-verbose", F_OK) == 0;
 	if (by_root)
 		verbose = trace_terse = log_shared = true;
@@ -2995,6 +3015,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		}
 	}
 	kernel = __darling_applehost_interface();
+	audit_start();
 	*kernel->apple_userland = true;
 	// Darling's libpthread's TSD, in its thread structure
 	// (slot 0 of a thread's TSD holds its pthread_self)

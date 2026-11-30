@@ -182,6 +182,35 @@ if old in s[at:at + 600]:
     s = s[:at] + s[at:].replace(old, "	if (IP_VALID(port) && port->ip_immovable_send) {", 1)
     open(p, "w").write(s)
 PY
+# ... and a task's audit session: task_set_info with a flavor of applehost's own ('AUDT') puts the session's ID in the
+# task's audit token, which every message the task sends carries and its children start with. (XNU keeps the
+# session with the process's credentials; the emulation has none, and applehost keeps them: macos/applehost.c.)
+python3 - "$D/src/external/darlingserver/duct-tape/src/task.c" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = """	if (task == TASK_NULL) {
+		return KERN_INVALID_ARGUMENT;
+	}
+	return flavor == TASK_TRACE_MEMORY_INFO ? KERN_NOT_SUPPORTED : KERN_INVALID_ARGUMENT;
+"""
+new = """	if (task == TASK_NULL) {
+		return KERN_INVALID_ARGUMENT;
+	}
+	if (flavor == 0x41554454 && task_info_count >= 1) {
+		// agent-sim (macos): the task's audit session
+		task_lock(task);
+		task->audit_token.val[6] = (unsigned int) task_info_in[0];
+		task_unlock(task);
+		dtape_sq_task_tokens_changed(dtape_task_for_xnu_task(task));
+		return KERN_SUCCESS;
+	}
+	return flavor == TASK_TRACE_MEMORY_INFO ? KERN_NOT_SUPPORTED : KERN_INVALID_ARGUMENT;
+"""
+if "0x41554454" not in s:
+    assert s.count(old) == 1
+    open(p, "w").write(s.replace(old, new))
+PY
 # mldr: a program of Apple's macOS (an arm64e slice, in a root with a baked cache) is started as applehost, which
 # serves it. Its DYLD_ variables are hidden from Darling's dyld, which loads applehost from Darling's own tree.
 python3 - "$D/src/startup/mldr/mldr.c" <<'PY'
