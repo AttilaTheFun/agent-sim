@@ -21,9 +21,18 @@ How a process is put together (`applehost.c` has the long version):
 | `applehost.c`, `build-applehost.sh` | the kernel side of an Apple process |
 | `patch-kernel.py`, `install.sh` | the changes to Darling (mldr, dyld, darlingserver, the emulation) on top of `scripts/setup-arm64.sh`'s checkout, and their build |
 | `make-root.sh` | Apple's system volume and cache into a root directory |
+| `make-user.py` | a local user written into such a root (`make-user.py <root> tester tester --admin --autologin`), logged in at boot where asked |
 | `run-init.sh`, `boot.sh` | a container on that root: a script, or Apple's launchd, as its first process |
 
 State (2026-11-30, macOS 27.0.1 26A434, in one Nimbus container lease):
+
+- The login window and a login (2026-11-30, evening): loginwindow, authd and SecurityAgent run; WindowServer
+  composes the login screen (the clock, the name and password fields) through Apple's Metal plugin, iokitd and
+  mtlvk. With a user made by `make-user.py --autologin` the user is logged in: launchd makes the user's domain,
+  and Finder, the Dock, SystemUIServer, WindowManager, ControlCenter and some seventy agents start and stay up;
+  the frame then shows the cursor and the system's alert windows on a black desktop. Not there: text (no glyphs
+  are drawn), the wallpaper, the menu bar's and the Dock's contents, compute passes (blur), any input. The root
+  goes without syspolicyd and biometrickitd (see `make-root.sh` for why).
 
 - Command-line programs run: Apple's bash, zsh, perl, awk, ls, ps, sysctl, plutil, sqlite3, curl, ssh, sw_vers and
   the like, with threads, pipes, fork, exec and posix_spawn. Fifty launches of `/usr/bin/true` take 0.52 s; an idle
