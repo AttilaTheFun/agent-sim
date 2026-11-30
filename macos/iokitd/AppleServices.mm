@@ -1389,6 +1389,24 @@ private:
 				commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
 				count++;
 			}
+			else if (to && inPass && command == 0x9 && size - 8 >= 14)
+			{
+				// drawIndexedPrimitives with instances, small: as 0x7, then how many instances (16 bits)
+				const uint8_t* a = stream + at + 8;
+				struct { uint32_t primitive, indexCount, indexType, instanceCount; uint64_t indexBuffer, indexOffset; int32_t baseVertex; uint32_t baseInstance; } draw =
+					{ *(const uint16_t*) a, *(const uint16_t*) (a + 8), *(const uint16_t*) (a + 2), *(const uint16_t*) (a + 12), hostBufferFor(*(const uint32_t*) (a + 4)), *(const uint16_t*) (a + 10), 0, 0 };
+				commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
+				count++;
+			}
+			else if (to && inPass && command == 0x8 && size - 8 >= 32)
+			{
+				// ... large: the count, the offset and the instances as 64 bits
+				const uint8_t* a = stream + at + 8;
+				struct { uint32_t primitive, indexCount, indexType, instanceCount; uint64_t indexBuffer, indexOffset; int32_t baseVertex; uint32_t baseInstance; } draw =
+					{ *(const uint16_t*) a, (uint32_t) *(const uint64_t*) (a + 8), *(const uint16_t*) (a + 2), (uint32_t) *(const uint64_t*) (a + 24), hostBufferFor(*(const uint32_t*) (a + 4)), *(const uint64_t*) (a + 16), 0, 0 };
+				commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
+				count++;
+			}
 			else if (to && inPass && command == 0x3 && size - 8 >= 8)
 			{
 				// drawPrimitives with instances, small: the first vertex, how many, the instances, the type (16 bits each)
