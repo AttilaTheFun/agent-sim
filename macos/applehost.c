@@ -155,6 +155,8 @@ static uint64_t zero_tsd[512]; // a thread's TSD before its libpthread sets one:
 static bool verbose;
 static int log_fd = 2; // the process's stderr as it was at exec: Apple's code may point 2 elsewhere (dyld does, for process 1)
 #define LOG(...) _simple_dprintf(log_fd, __VA_ARGS__)
+static int trace_pid;
+static bool trace_terse; // a trace asked for by the root: without the system calls, which are too many to read across processes
 static uint64_t cache_base, cache_size;
 static char os_build[32]; // the root's ProductBuildVersion
 static bool keep_stderr;
@@ -388,17 +390,17 @@ static long mach_msg2(long* a)
 		return r;
 	}
 	long args[9] = { (long) data, (long) (uint32_t) options, send_size, rcv_size, rcv_name, (long) timeout, priority, (long) rcv_addr, 0 };
-	if (verbose)
+	if (verbose && !trace_terse)
 		LOG("applehost: mach_msg2: options 0x%llx, id %u to 0x%x (reply to 0x%x), %u bytes, receive %u bytes on 0x%x\n", options, id,
 			remote, local, send_size, rcv_size, rcv_name);
-	if (verbose && (options & MACH64_SEND_MSG) && send_size >= 56)
+	if (verbose && !trace_terse && (options & MACH64_SEND_MSG) && send_size >= 56)
 	{
 		const uint32_t* q = (const uint32_t*) data;
 		LOG("applehost: mach_msg2: sent %x %x %x %x %x %x %x %x %x %x %x %x %x %x\n", q[6], q[7], q[8], q[9], q[10], q[11], q[12], q[13],
 			q[14], q[15], q[16], q[17], q[18], q[19]);
 	}
 	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
-	if (verbose && (options & 2) && ret == 0)
+	if (verbose && !trace_terse && (options & 2) && ret == 0)
 	{
 		const uint32_t* r = (const uint32_t*) (rcv_addr ? rcv_addr : data);
 		LOG("applehost: mach_msg2: received id %u, %u bytes: %x %x %x %x %x %x %x %x\n", r[5], r[1], r[6], r[7], r[8], r[9], r[10], r[11],
@@ -518,7 +520,7 @@ struct jump applehost_adopt_wqthread(uint64_t self, uint64_t* arguments)
 	if (!apple_wqthread_start)
 		return (struct jump) { darling_wqthread_start, 0 };
 	struct thread_entry* t = adopt(self, self + apple_tsd_offset);
-	if (verbose)
+	if (verbose && !trace_terse)
 		LOG("applehost: workqueue thread: self 0x%llx, port 0x%llx -> 0x%x, flags 0x%llx\n", self, arguments[1], t->port, arguments[4]);
 	if (t->port)
 		arguments[1] = t->port;
@@ -675,7 +677,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		nr = args[0];
 		memmove(&args[0], &args[1], 8 * sizeof(long));
 	}
-	if (verbose)
+	if (verbose && !trace_terse)
 	{
 		// the calls whose first (or, for the -at ones, second) argument is a path, and what is written
 		static const short path_first[] = { 5, 10, 12, 15, 16, 33, 34, 56, 57, 58, 59, 132, 136, 137, 188, 190, 220, 221, 338, 340, 344, 345, 398, 0 };
@@ -922,7 +924,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			ret = bsd(nr, args);
 		break;
 	}
-	if (verbose && (nr == 374 || nr == 375))
+	if (verbose && !trace_terse && (nr == 374 || nr == 375))
 	{
 		// kevent_qos / kevent_id: what was registered and what came back (an EV_ERROR's data is its errno)
 		const struct kevent_qos* in = (const struct kevent_qos*) args[1];
@@ -932,8 +934,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		for (long i = 0; out && i < ret && i < 8; i++)
 			LOG("applehost:   kevent out: ident 0x%llx filter %d flags 0x%x fflags 0x%x data %lld\n", out[i].ident, out[i].filter, out[i].flags, out[i].fflags, out[i].data);
 	}
-	if (verbose)
+	if (verbose && !trace_terse)
 		LOG("applehost: bsd %ld = %ld\n", nr, ret);
+	else if (trace_terse && ret < 0 && ret >= -4095 && ret != -2 && ret != -35 && ret != -4 && ret != -60 && ret != -93 && ret != -62)
+		LOG("applehost[%d]: bsd %ld = %ld\n", trace_pid, nr, ret); // an error other than the everyday ones
 	if ((nr == SYS_ulock_wait || nr == SYS_ulock_wake || nr == SYS_ulock_wait2) && (args[0] & ULF_NO_ERRNO))
 	{
 		// XNU's answer to these with ULF_NO_ERRNO: the error, negative, as the call's value (no carry)
@@ -988,9 +992,9 @@ static void sigsys(int sig, void* info, void* uc)
 	{
 		long args[9];
 		memcpy(args, &mc->x[0], 9 * sizeof(long));
-		if (verbose)
+		if (verbose && !trace_terse)
 			LOG("applehost: mach %d (%lx, %lx, %lx, %lx)\n", -nr, args[0], args[1], args[2], args[3]);
-		if (verbose && -nr == 24 && args[1])
+		if (verbose && !trace_terse && -nr == 24 && args[1])
 			LOG("applehost: mach_port_construct: options 0x%x, limit %u, more 0x%llx\n", ((const uint32_t*) args[1])[0], ((const uint32_t*) args[1])[1],
 				((const uint64_t*) args[1])[1]);
 		if (-nr == MACH_TRAP_vm_deallocate || -nr == MACH_TRAP_vm_protect)
@@ -1015,7 +1019,7 @@ static void sigsys(int sig, void* info, void* uc)
 			if (-nr == MACH_TRAP_task_self)
 				task_self_name = (uint32_t) mc->x[0];
 		}
-		if (verbose)
+		if (verbose && !trace_terse)
 			LOG("applehost: mach %d = %llx\n", -nr, mc->x[0]);
 	}
 	else
@@ -1034,7 +1038,7 @@ static struct linux_sigaction previous_fault[32];
 static void report_fault(int sig, void* uc, bool apple)
 {
 	struct linux_mcontext* mc = MCONTEXT(uc);
-	LOG("applehost: signal %d at pc 0x%llx (address 0x%llx), lr 0x%llx sp 0x%llx, %s code\n", sig, mc->pc, mc->fault_address,
+	LOG("applehost[%d]: signal %d at pc 0x%llx (address 0x%llx), lr 0x%llx sp 0x%llx, %s code\n", trace_pid, sig, mc->pc, mc->fault_address,
 		mc->x[30], mc->sp, apple ? "Apple's" : "Darling's");
 	for (int i = 0; i < 30; i += 5)
 		LOG("applehost:   x%d %llx %llx %llx %llx %llx\n", i, mc->x[i], mc->x[i + 1], mc->x[i + 2], mc->x[i + 3], mc->x[i + 4]);
@@ -1571,11 +1575,26 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	for (const char** e = envp; *e; e++)
 		if (strncmp(*e, "APPLEHOST_VERBOSE=", 18) == 0)
 			verbose = true;
+	// (the root can ask too, for the processes launchd starts: it gives them an environment of their own and closes
+	// their descriptors. Their trace goes to a file of the host.)
+	bool by_root = !verbose && access("/private/var/db/applehost-verbose", F_OK) == 0;
+	if (by_root)
+		verbose = trace_terse = true;
 	if (verbose)
 	{
 		// descriptor 200, kept across exec: the log of the process that started this one, if it had one
 		if (linux_syscall(LOG_FD, 1 /* F_GETFD */, 0, 0, 0, 0, LINUX_NR_fcntl) >= 0)
 			log_fd = LOG_FD;
+		else if (by_root)
+		{
+			int fd = open("/Volumes/SystemRoot/tmp/applehost-trace.log", O_WRONLY | O_APPEND | O_CREAT, 0644);
+			if (fd >= 0)
+			{
+				if (linux_syscall(fd, 0 /* F_DUPFD */, LOG_FD, 0, 0, 0, LINUX_NR_fcntl) == LOG_FD)
+					log_fd = LOG_FD;
+				close(fd);
+			}
+		}
 		else if (linux_syscall(2, 0 /* F_DUPFD */, LOG_FD, 0, 0, 0, LINUX_NR_fcntl) == LOG_FD)
 			log_fd = LOG_FD;
 	}
@@ -1595,8 +1614,9 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 			LOG("applehost:   argv[%d]: %s\n", i, argv[i]);
 		return 71;
 	}
+	trace_pid = getpid();
 	if (verbose)
-		LOG("applehost: %s\n", path);
+		LOG("applehost[%d]: %s %s %s\n", trace_pid, path, argc > 1 ? argv[1] : "", argc > 2 ? argv[2] : "");
 	keep_stderr = verbose && getpid() == 1;
 	kernel = __darling_applehost_interface();
 	*kernel->apple_userland = true;
