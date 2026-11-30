@@ -103,7 +103,10 @@ public:
 
 	bool conformsTo(const char* className) override
 	{
-		return (superclass && strcmp(className, superclass) == 0) || IOService::conformsTo(className);
+		bool conforms = (superclass && strcmp(className, superclass) == 0) || strcmp(className, m_name.c_str()) == 0 || IOService::conformsTo(className);
+		if (getenv("IOKITD_TRACE") && !conforms && strncmp(className, "IOBlock", 7) == 0)
+			fprintf(stderr, "iokitd: %s (a %s) is asked whether it is a %s: no\n", m_name.c_str(), superclass ? superclass : "service", className);
+		return conforms;
 	}
 
 	NSDictionary* getProperties() override { return m_properties; }
