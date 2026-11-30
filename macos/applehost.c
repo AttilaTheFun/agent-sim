@@ -1849,6 +1849,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			// quarantined here, and cfprefsd ends when asking fails.
 			if (ret == -103 /* ENOPOLICY */ && args[0] && strcmp((const char*) args[0], "Quarantine") == 0)
 				ret = 0;
+			if (verbose && ret < 0 && args[0])
+				LOG("applehost[%d]: policy \"%.24s\" call %ld = %ld\n", trace_pid, (const char*) args[0], args[1], ret);
 		}
 		break;
 	case SYS_pipe:
