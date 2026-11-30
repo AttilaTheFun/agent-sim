@@ -25,6 +25,7 @@
 #include <mach-o/loader.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -780,10 +781,16 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	long ret;
 	switch (nr)
 	{
+	case SYS_madvise:
+		if (args[2] >= 5 && getenv("APPLEHOST_NO_MADVISE"))
+		{
+			ret = 0; // (an experiment: MADV_FREE and the reusable advices left undone)
+			break;
+		}
+		// fall through
 	case SYS_msync:
 	case SYS_munmap:
 	case SYS_mprotect:
-	case SYS_madvise:
 	{
 		// XNU: the pages the range touches, whatever its start (Linux wants an aligned start)
 		uint64_t offset = args[0] & (HOST_PAGE - 1);
