@@ -28,11 +28,15 @@ State (2026-11-30, macOS 27.0.1 26A434, in one Nimbus container lease):
 - Command-line programs run: Apple's bash, zsh, perl, awk, ls, ps, sysctl, plutil, sqlite3, curl, ssh, sw_vers and
   the like, with threads, pipes, fork, exec and posix_spawn. Fifty launches of `/usr/bin/true` take 0.52 s; an idle
   process is 14 MB (PSS), 1.7 MB of it private.
-- Apple's launchd runs as process 1: it passes its early boot tasks, bootstraps the system domain and starts the
-  system's daemons. A boot starts about 160 programs (83 different ones); some fifty daemons are running half a
-  minute in (configd, logd, notifyd, distnoted, opendirectoryd, securityd, mds, fseventsd, powerd, apsd, amfid,
-  sandboxd and others), with no fault in three boots. What each of them can do is not looked at yet.
-- No graphics.
+- Apple's launchd runs as process 1 and starts the system's daemons: about 350 programs in a 70 s boot, some 78
+  processes running. They answer each other: from a script that launchd starts, `launchctl print system` and
+  `launchctl list` (405 services), `ps`, `id` (opendirectoryd), `defaults read` (cfprefsd), `dscl . -list /Users`
+  and `log show` (logd's unified log) all work. configd, notifyd, securityd, loginwindow and the like stay up. Two
+  faults are left per boot: an assertion in analyticsd and a trap in Spotlight's metadata server.
+- Darling's own programs run beside Apple's (started with `DYLD_ROOT_PATH` naming Darling's tree; mldr loads them
+  above 2^46). Darling's `iokitd` runs this way as a LaunchDaemon and is the host's IOKit: WindowServer finds it,
+  asks for `IOHIDSystem`, which iokitd does not have, and ends.
+- No graphics: WindowServer needs IOKit services (IOHIDSystem first, then a display) that iokitd has yet to offer.
 
 Seeing what happens: `APPLEHOST_VERBOSE=1` in a process's environment traces it and what it starts (system calls with
 paths, what is written, kevents, sysctl names, faults with a backtrace, abort reasons). A file
@@ -40,7 +44,11 @@ paths, what is written, kevents, sysctl names, faults with a backtrace, abort re
 environment) in `/tmp/applehost-trace.log`. Three more files there are for hunting one thing down: `applehost-probe`
 (addresses of the program whose registers to show when reached), `applehost-watch` (a string to follow in memory)
 and `applehost-find` (a string to look for when a program aborts). `ipsw dyld a2s <cache> <address>` names an address of the cache.
+A first line in `applehost-verbose` (part of a command line, such as `libexec/opendirectoryd`) gives the processes
+it matches the full trace in that file; every line names its process. `applehost-backtrace` holds a call's number
+(a Mach trap's negative) whose callers to show, or `dump <seconds>` for where every waiting thread is by then.
+Results of Mach traps are in hexadecimal.
 
-Known gaps: a Darling-native program cannot be started from an Apple one (it would inherit the filter); a thread
+Known gaps: a thread
 Apple's libpthread made runs its system calls on its own stack; launchd's log socket fills up (its reader is not
 woken); `xcrun`-style tools need Xcode in the root; the mount phases of boot are a stand-in (`make-root.sh`).
