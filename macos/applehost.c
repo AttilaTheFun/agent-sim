@@ -1191,7 +1191,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		{
 			ret = bsd(nr, args);
 			// the sandbox: none here. A program that applies its profile (and stops if it cannot) is told it has.
-			if (ret == -45 /* ENOTSUP */ && args[0] && strcmp((const char*) args[0], "Sandbox") == 0)
+			// (not its call 4, a process's container: "it has one, with no path" is what success with nothing written
+			// says to dirhelper, which then answers no directory at all, and WindowServer ends for want of one)
+			if (ret == -45 /* ENOTSUP */ && args[0] && strcmp((const char*) args[0], "Sandbox") == 0 && args[1] != 4)
 				ret = 0;
 			// Quarantine (the policy behind downloaded files' flags): not a policy that Darling has; nothing is
 			// quarantined here, and cfprefsd ends when asking fails.
