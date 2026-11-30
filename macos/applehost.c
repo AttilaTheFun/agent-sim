@@ -284,8 +284,8 @@ static uint64_t low_cursor = LOW_START;
 // A probe (diagnostic): <root>/private/var/db/applehost-probe names an address of the program (hex) whose instruction, a
 // register move, is replaced by a system call instruction; the trap handler says what the registers point to there,
 // does the move, and goes on.
-static uint64_t probe_address;
-static uint32_t probe_instruction;
+static uint64_t probe_addresses[4];
+static uint32_t probe_instructions[4];
 static struct { int reg; long off1, off2; } probe_fields[8]; // lines "reg off [off]": the string at *(x[reg] + off) (or *(*(x[reg] + off) + off))
 static int probe_field_count;
 static char watch_pattern[128];
@@ -1189,8 +1189,14 @@ static void sigsys(int sig, void* info, void* uc)
 	}
 	set_tp(t->native_tp);
 	mirror_tsd(t);
-	if (probe_address && mc->pc - 4 == probe_address)
+	int probe = -1;
+	for (int i = 0; i < 4; i++)
+		if (probe_addresses[i] && mc->pc - 4 == probe_addresses[i])
+			probe = i;
+	if (probe >= 0)
 	{
+		uint32_t probe_instruction = probe_instructions[probe];
+		LOG("applehost[%d]: probe at 0x%llx:\n", trace_pid, probe_addresses[probe]);
 		long mem = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56);
 		for (int r = 0; r <= 28; r++)
 		{
@@ -1947,7 +1953,24 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 			read(fd, text, sizeof(text) - 1);
 			close(fd);
 			const char* p = text;
-			uint64_t address = hex(&p);
+			for (int i = 0; i < 4; i++)
+			{
+				uint64_t address = hex(&p);
+				uint32_t* instruction = (uint32_t*) address;
+				uint64_t page = address & ~0x3fffull;
+				if (address && mprotect((void*) page, 0x4000, PROT_READ | PROT_WRITE) == 0)
+				{
+					if ((*instruction & 0xffe0ffe0) == 0xaa0003e0) // mov xD, xS
+					{
+						probe_instructions[i] = *instruction;
+						*instruction = 0xd4001001; // svc #0x80
+						probe_addresses[i] = address;
+					}
+					mprotect((void*) page, 0x4000, PROT_READ | PROT_EXEC);
+				}
+				if (*p != ' ')
+					break;
+			}
 			while (*p == '\n' && probe_field_count < 8)
 			{
 				p++;
@@ -1957,19 +1980,6 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 				probe_fields[probe_field_count].off1 = (long) hex(&p);
 				probe_fields[probe_field_count].off2 = *p == ' ' ? (long) hex(&p) : -1;
 				probe_field_count++;
-			}
-			uint32_t* instruction = (uint32_t*) address;
-			uint64_t page = address & ~0x3fffull;
-			if (address && mprotect((void*) page, 0x4000, PROT_READ | PROT_WRITE) == 0)
-			{
-				if ((*instruction & 0xffe0ffe0) == 0xaa0003e0) // mov xD, xS
-				{
-					probe_instruction = *instruction;
-					*instruction = 0xd4001001; // svc #0x80
-					probe_address = address;
-					LOG("applehost[%d]: probe at 0x%llx\n", getpid(), address);
-				}
-				mprotect((void*) page, 0x4000, PROT_READ | PROT_EXEC);
 			}
 		}
 	}
