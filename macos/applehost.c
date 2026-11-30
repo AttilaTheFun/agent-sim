@@ -149,6 +149,7 @@ static void audit_store(bool session_too);
 static void audit_tell(void);
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
+static uint32_t big32(const uint8_t* p);
 
 // The emulation reads the calling thread's QoS from "its TSD" (when a workqueue thread parks), which is Apple's
 // libpthread's to keep, in Apple's TSD: copied into the kernel side's at every crossing. (Not pthread_self: Darling's
