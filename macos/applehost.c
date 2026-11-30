@@ -147,6 +147,10 @@ static uint8_t audit_mine[48];
 static void audit_resolve(void);
 static void audit_store(bool session_too);
 static void audit_tell(void);
+static uint32_t audit_port(int32_t session);
+static int32_t audit_session_of(uint32_t port);
+static void audit_enter(int32_t session);
+static long audit_spawn(long nr, long* args);
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 static uint32_t big32(const uint8_t* p);
@@ -1337,25 +1341,45 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = bsdthread_register(args);
 		break;
 	case SYS_audit_session_self:
-		// a send right to the process's audit session: launchd will not start without one. One port stands for the
-		// one session there is.
-		ret = bsd(nr, args);
-		if (ret == 0)
+		// A send right to the process's audit session (launchd will not start without one). A session's port is a
+		// port of this process's own that stands for it here (see audit sessions below).
+		audit_resolve();
 		{
-			static uint32_t session;
-			if (!session && task_self_name)
-			{
-				uint32_t name = 0;
-				long allocate[9] = { task_self_name, 1 /* MACH_PORT_RIGHT_RECEIVE */, (long) &name };
-				if (mach(16, allocate) == 0 && name)
-				{
-					long insert[9] = { task_self_name, name, name, 20 /* MACH_MSG_TYPE_MAKE_SEND */ };
-					mach(21, insert);
-					session = name;
-				}
-			}
-			ret = session;
+			int32_t session;
+			memcpy(&session, audit_mine + 36, 4);
+			ret = audit_port(session);
 		}
+		break;
+	case 432: // audit_session_port(session, &port): a session's port, by its ID
+	{
+		uint32_t port = args[1] ? audit_port((int32_t) args[0]) : 0;
+		if (port)
+		{
+			*(uint32_t*) args[1] = port;
+			ret = 0;
+		}
+		else
+			ret = -22; // EINVAL
+		break;
+	}
+	case 429: // audit_session_join(port): this process moves into the session the port stands for; its ID
+	{
+		int32_t session = audit_session_of((uint32_t) args[0]);
+		if (session == 0)
+		{
+			ret = -22;
+			break;
+		}
+		audit_resolve();
+		audit_enter(session);
+		ret = session;
+		break;
+	}
+	case 244: // posix_spawn(&pid, path, description, arguments, environment)
+		// A child that is to start in another audit session (launchd, for what it starts in loginwindow's): the
+		// port action that names the session's port. The child is told by a variable of its environment, which its
+		// own applehost takes out again before the program sees it.
+		ret = audit_spawn(nr, args);
 		break;
 	case SYS_coalition:
 	{
@@ -2636,12 +2660,106 @@ static void audit_resolve(void)
 	audit_tell();
 }
 
+// A session's port: XNU has one port for a session, which launchd asks for by the session's ID
+// (audit_session_port), hands to posix_spawn for a child that is to start in the session, and which a process joins
+// a session by (audit_session_join). Here a port of the asking process's own stands for the session, in that
+// process only: enough for those three, each of which happens within one process.
+static struct { uint32_t port; int32_t session; } audit_ports[64];
+
+static uint32_t audit_port(int32_t session)
+{
+	for (unsigned i = 0; i < sizeof(audit_ports) / sizeof(audit_ports[0]); i++)
+		if (audit_ports[i].port && audit_ports[i].session == session)
+		{
+			// (each asking gets a send right of its own, as from the kernel)
+			long more[9] = { task_self_name, audit_ports[i].port, 0 /* MACH_PORT_RIGHT_SEND */, 1 };
+			mach(19 /* mach_port_mod_refs */, more);
+			return audit_ports[i].port;
+		}
+	long none[9] = { 0 };
+	uint32_t task = task_self_name ? task_self_name : (uint32_t) mach(MACH_TRAP_task_self, none);
+	uint32_t name = 0;
+	long allocate[9] = { task, 1 /* MACH_PORT_RIGHT_RECEIVE */, (long) &name };
+	if (mach(16 /* mach_port_allocate */, allocate) != 0 || !name)
+		return 0;
+	long insert[9] = { task, name, name, 20 /* MACH_MSG_TYPE_MAKE_SEND */ };
+	mach(21 /* mach_port_insert_right */, insert);
+	for (unsigned i = 0; i < sizeof(audit_ports) / sizeof(audit_ports[0]); i++)
+		if (!audit_ports[i].port)
+		{
+			audit_ports[i].port = name;
+			audit_ports[i].session = session;
+			break;
+		}
+	return name;
+}
+
+static int32_t audit_session_of(uint32_t port)
+{
+	for (unsigned i = 0; port && i < sizeof(audit_ports) / sizeof(audit_ports[0]); i++)
+		if (audit_ports[i].port == port)
+			return audit_ports[i].session;
+	return 0;
+}
+
+// This process is in a session from now on (what the session's first process set, if it is on record)
+static void audit_enter(int32_t session)
+{
+	char name[32];
+	snprintf(name, sizeof(name), "s%d", session);
+	if (!audit_read(name, audit_mine))
+	{
+		memset(audit_mine, 0, sizeof(audit_mine));
+		memset(audit_mine, 0xff, 4);
+	}
+	memcpy(audit_mine + 36, &session, 4);
+	audit_known = true;
+	audit_store(false);
+	audit_tell();
+}
+
+#define AUDIT_VARIABLE "APPLEHOST_AUDIT_SESSION="
+static int32_t audit_inherited; // (from the environment, when this program was started into a session)
+
+static long audit_spawn(long nr, long* args)
+{
+	// the description's port actions: a count at +4, then 24 bytes each, of which one word is the port
+	const uint64_t* description = (const uint64_t*) args[2];
+	int32_t session = 0;
+	if (description && description[4] >= 8 && description[5])
+	{
+		const int32_t* actions = (const int32_t*) description[5];
+		int count = actions[1];
+		for (int i = 0; i < count && i < 16 && !session; i++)
+			for (int k = 0; k < 6 && !session; k++)
+				session = audit_session_of((uint32_t) actions[2 + 6 * i + k]);
+	}
+	const char* const* environment = (const char* const*) args[4];
+	if (!session || !environment)
+		return bsd(nr, args);
+	const char* with[1024];
+	char variable[48];
+	int n = 0;
+	for (; environment[n] && n < 1022; n++)
+		with[n] = environment[n];
+	if (environment[n])
+		return bsd(nr, args);
+	snprintf(variable, sizeof(variable), AUDIT_VARIABLE "%d", session);
+	with[n] = variable;
+	with[n + 1] = NULL;
+	long changed[9] = { args[0], args[1], args[2], args[3], (long) with, args[5], args[6], args[7], args[8] };
+	return bsd(nr, changed);
+}
+
 // (when a program starts: process 1 empties the directory; every other finds its session)
 static void audit_start(void)
 {
 	if (getpid() != 1)
 	{
-		audit_resolve();
+		if (audit_inherited)
+			audit_enter(audit_inherited);
+		else
+			audit_resolve();
 		return;
 	}
 	DIR* directory = opendir(AUDIT_DIR);
@@ -3145,6 +3263,15 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	for (const char** e = envp; *e; e++)
 		if (strncmp(*e, "APPLEHOST_VERBOSE=", 18) == 0)
 			verbose = true;
+	for (const char** e = envp; *e; e++)
+		if (strncmp(*e, AUDIT_VARIABLE, sizeof(AUDIT_VARIABLE) - 1) == 0)
+		{
+			// (started into an audit session: see audit_spawn. The program does not see the variable.)
+			audit_inherited = (int32_t) atol(*e + sizeof(AUDIT_VARIABLE) - 1);
+			for (const char** rest = e; (rest[0] = rest[1]); rest++)
+				;
+			break;
+		}
 	// (the root can ask too, for the processes launchd starts: it gives them an environment of their own and closes
 	// their descriptors. Their trace goes to a file of the host.)
 	bool by_root = !verbose && access("/private/var/db/applehost-verbose", F_OK) == 0;
