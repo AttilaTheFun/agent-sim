@@ -13,3 +13,6 @@ written into the code that answers.
 
 `ops.py` lists the commands of the GPU's command stream (number, size, the Metal call) from a disassembly of the
 plugin: each of its encoders' methods asks for room for one command and writes its arguments there.
+
+`display-probe.c` asks a virtual Mac's display the questions WindowServer asks its IOMobileFramebuffer connection
+that only read, and prints the answers.
