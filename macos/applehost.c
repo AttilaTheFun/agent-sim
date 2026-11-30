@@ -904,6 +904,7 @@ static struct own_sysctl
 } own_sysctls[] = {
 	{ "hw.ephemeral_storage", { 0 }, 4 },
 	{ "hw.mempath", { 0 }, 4 },
+	{ "hw.model", "VirtualMac2,1", 14 }, // (with hw.target below: a virtual Mac. trustd's analytics throw without a model)
 	{ "hw.osenvironment", "", 1 },
 	{ "hw.target", "VMA2MACOSAP", 12 },
 	{ "kern.bootobjectspath", "", 1 },
