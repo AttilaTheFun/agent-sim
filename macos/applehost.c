@@ -604,7 +604,19 @@ static long user_client_trap(long* a)
 	uint32_t padded = (bytes + 3) & ~3u;
 	message[24] = bytes;
 	if (bytes)
-		memcpy(&message[25], (const void*) a[4], bytes);
+	{
+		// (read through the kernel: another connection's trap 0 takes two numbers, IOSurface's a surface and a
+		// category, and what the next register holds then is nothing to read from)
+		long mem = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */);
+		long got = mem >= 0 ? linux_syscall(mem, (long) &message[25], bytes, (long) a[4], 0, 0, 67 /* pread64 */) : -1;
+		if (mem >= 0)
+			linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
+		if (got != (long) bytes)
+		{
+			bytes = padded = 0;
+			message[24] = 0;
+		}
+	}
 	uint32_t* rest = &message[25 + padded / 4];
 	memset(rest, 0, 40);
 	rest[4] = 4096;

@@ -316,6 +316,7 @@ public:
 			// layer's contents made by CoreGraphics) is ever put into a surface.
 			if (arguments->scalarOutputCount >= 1)
 				arguments->scalarOutput[0] = 0;
+			arguments->structureOutputSize = 0; // (nothing to write back through the trap's arguments)
 			return kIOReturnSuccess;
 		}
 		if (selector == 44)
