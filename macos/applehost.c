@@ -47,6 +47,8 @@ extern uint64_t mach_continuous_time(void);
 #define LINUX_NR_rt_sigaction 134
 #define LINUX_NR_prctl 167
 #define LINUX_NR_gettid 178
+#define LINUX_NR_fcntl 25
+#define LINUX_F_DUPFD_CLOEXEC 1030
 #define LINUX_SIGSYS 31
 #define LINUX_SA_SIGINFO 4
 #define LINUX_PR_SET_NO_NEW_PRIVS 38
@@ -98,6 +100,8 @@ static struct thread_entry threads[THREADS];
 static uint64_t zero_tsd[512]; // a thread's TSD before its libpthread sets one: reads answer zero
 
 static bool verbose;
+static int log_fd = 2; // the process's stderr as it was at exec: Apple's code may point 2 elsewhere (dyld does, for process 1)
+#define LOG(...) _simple_dprintf(log_fd, __VA_ARGS__)
 static uint64_t cache_base;
 
 static inline uint64_t get_tp(void)
@@ -138,7 +142,12 @@ static struct thread_entry* thread_entry(long tid, bool make)
 #define SYS_fork 2
 #define SYS_pipe 42
 #define SYS_vfork 66
+#define SYS_crossarch_trap 38
 #define SYS_shared_region_check_np 294
+#define SYS_proc_info 336
+#define SYS___mac_syscall 381
+#define PROC_INFO_CALL_SET_DYLD_IMAGES 15
+#define AMFI_CHECK_DYLD_POLICY_SELF 0x5a
 #define PLATFORM_SYSCALL 0x80000000u
 #define MACH_ARM_TRAP_ABSTIME (-3)
 #define MACH_ARM_TRAP_CONTTIME (-4)
@@ -149,7 +158,7 @@ static long bsd(long nr, long* a)
 {
 	if (nr <= 0 || nr >= (long) __applehost_bsd_syscall_count() || !__bsd_syscall_table[nr])
 	{
-		_simple_dprintf(2, "applehost: BSD system call %ld is not emulated\n", nr);
+		LOG("applehost: BSD system call %ld is not emulated\n", nr);
 		return -78; // ENOSYS
 	}
 	return ((call9) __bsd_syscall_table[nr])(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
@@ -159,7 +168,7 @@ static long mach(long nr, long* a)
 {
 	if (nr <= 0 || nr >= 128 || !__mach_syscall_table[nr])
 	{
-		_simple_dprintf(2, "applehost: Mach trap %ld is not emulated\n", nr);
+		LOG("applehost: Mach trap %ld is not emulated\n", nr);
 		return 0x10000003; // MACH_SEND_INVALID_DEST, what an unknown trap answers
 	}
 	return ((call9) __mach_syscall_table[nr])(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
@@ -190,7 +199,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		memmove(&args[0], &args[1], 8 * sizeof(long));
 	}
 	if (verbose)
-		_simple_dprintf(2, "applehost: bsd %ld (%lx, %lx, %lx, %lx) from %llx\n", nr, args[0], args[1], args[2], args[3], mc->pc - 4);
+		LOG("applehost: bsd %ld (%lx, %lx, %lx, %lx) from %llx\n", nr, args[0], args[1], args[2], args[3], mc->pc - 4);
 	long ret;
 	switch (nr)
 	{
@@ -199,6 +208,26 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		if (args[0])
 			*(uint64_t*) args[0] = cache_base;
 		ret = 0;
+		break;
+	case SYS_crossarch_trap:
+		ret = -78; // ENOSYS: not a translated process
+		break;
+	case SYS_proc_info:
+		// dyld tells the kernel where its image list is (for debuggers and crash reports): nothing keeps it here
+		ret = args[0] == PROC_INFO_CALL_SET_DYLD_IMAGES ? 0 : bsd(nr, args);
+		break;
+	case SYS___mac_syscall:
+		// AMFI's answer to dyld: what this process may do with DYLD_ variables and the like. Everything: there is
+		// no code signing policy here.
+		if (args[0] && strcmp((const char*) args[0], "AMFI") == 0 && args[1] == AMFI_CHECK_DYLD_POLICY_SELF && args[2])
+		{
+			uint64_t* out = ((uint64_t**) args[2])[1];
+			if (out)
+				*out = 0x3ff;
+			ret = 0;
+		}
+		else
+			ret = bsd(nr, args);
 		break;
 	case SYS_pipe:
 	{
@@ -233,7 +262,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		break;
 	}
 	if (verbose)
-		_simple_dprintf(2, "applehost: bsd %ld = %ld\n", nr, ret);
+		LOG("applehost: bsd %ld = %ld\n", nr, ret);
 	answer(mc, ret);
 }
 
@@ -244,7 +273,7 @@ static void sigsys(int sig, void* info, void* uc)
 	struct thread_entry* t = thread_entry(tid, false);
 	if (!t)
 	{
-		_simple_dprintf(2, "applehost: a system call from a thread applehost does not know (Linux thread %ld)\n", tid);
+		LOG("applehost: a system call from a thread applehost does not know (Linux thread %ld)\n", tid);
 		linux_syscall(1, 0, 0, 0, 0, 0, 94); // exit_group
 	}
 	set_tp(t->native_tp);
@@ -269,7 +298,7 @@ static void sigsys(int sig, void* info, void* uc)
 			mc->x[0] = t->apple_tsd;
 			break;
 		default:
-			_simple_dprintf(2, "applehost: platform system call %llu is not known\n", mc->x[3]);
+			LOG("applehost: platform system call %llu is not known\n", mc->x[3]);
 			mc->x[0] = -1;
 		}
 	}
@@ -282,10 +311,10 @@ static void sigsys(int sig, void* info, void* uc)
 		long args[9];
 		memcpy(args, &mc->x[0], 9 * sizeof(long));
 		if (verbose)
-			_simple_dprintf(2, "applehost: mach %d (%lx, %lx, %lx, %lx)\n", -nr, args[0], args[1], args[2], args[3]);
+			LOG("applehost: mach %d (%lx, %lx, %lx, %lx)\n", -nr, args[0], args[1], args[2], args[3]);
 		mc->x[0] = mach(-nr, args);
 		if (verbose)
-			_simple_dprintf(2, "applehost: mach %d = %llx\n", -nr, mc->x[0]);
+			LOG("applehost: mach %d = %llx\n", -nr, mc->x[0]);
 	}
 	else
 		unix_syscall(mc, t);
@@ -298,7 +327,7 @@ static bool trap_system_calls(void)
 	long r = linux_syscall(LINUX_SIGSYS, (long) &sa, 0, 8, 0, 0, LINUX_NR_rt_sigaction);
 	if (r != 0)
 	{
-		_simple_dprintf(2, "applehost: cannot handle SIGSYS: %ld\n", r);
+		LOG("applehost: cannot handle SIGSYS: %ld\n", r);
 		return false;
 	}
 	// the upper half of the caller's address, in GB/4: trap [TRAP_LOW_GB * 4 GB, TRAP_HIGH_GB * 4 GB)
@@ -319,7 +348,7 @@ static bool trap_system_calls(void)
 	}
 	if (r != 0)
 	{
-		_simple_dprintf(2, "applehost: cannot install the system call filter: %ld\n", r);
+		LOG("applehost: cannot install the system call filter: %ld\n", r);
 		return false;
 	}
 	return true;
@@ -358,7 +387,7 @@ static void patch_image(const struct mach_header_64* mh, uint64_t slide, bool wr
 			uint64_t page = start & ~0x3fffULL, end = (start + sect->size + 0x3fff) & ~0x3fffULL;
 			if (!writable_text && mprotect((void*) page, end - page, PROT_READ | PROT_WRITE) != 0)
 			{
-				_simple_dprintf(2, "applehost: cannot make %.16s writable\n", sect->sectname);
+				LOG("applehost: cannot make %.16s writable\n", sect->sectname);
 				continue;
 			}
 			patch_words((uint32_t*) start, sect->size / 4);
@@ -420,14 +449,14 @@ static bool map_cache(void)
 			int file = open(path, O_RDONLY);
 			if (file < 0)
 			{
-				_simple_dprintf(2, "applehost: cannot open %s\n", path);
+				LOG("applehost: cannot open %s\n", path);
 				return false;
 			}
 			void* at = mmap((void*) address, size, (int) init & 7, MAP_FIXED | MAP_PRIVATE, file, offset);
 			close(file);
 			if (at != (void*) address)
 			{
-				_simple_dprintf(2, "applehost: cannot map %s at 0x%llx\n", path, address);
+				LOG("applehost: cannot map %s at 0x%llx\n", path, address);
 				return false;
 			}
 			mapped++;
@@ -469,7 +498,7 @@ static bool map_cache(void)
 		}
 	}
 	if (verbose)
-		_simple_dprintf(2, "applehost: the cache is mapped at 0x%llx (%d mappings)\n", cache_base, mapped);
+		LOG("applehost: the cache is mapped at 0x%llx (%d mappings)\n", cache_base, mapped);
 	return true;
 }
 
@@ -574,18 +603,24 @@ void darling_apple_host(const struct mach_header_64* program, const char** argv)
 		if (strncmp(*envp, "APPLEHOST_VERBOSE=", 18) == 0)
 			verbose = true;
 	if (verbose)
-		_simple_dprintf(2, "applehost: %s: cpu type 0x%x subtype 0x%x\n", argv[0], program->cputype, program->cpusubtype);
+	{
+		long fd = linux_syscall(2, LINUX_F_DUPFD_CLOEXEC, 200, 0, 0, 0, LINUX_NR_fcntl);
+		if (fd >= 0)
+			log_fd = (int) fd;
+	}
+	if (verbose)
+		LOG("applehost: %s: cpu type 0x%x subtype 0x%x\n", argv[0], program->cputype, program->cpusubtype);
 	if (program->cputype != CPU_TYPE_ARM64 || (program->cpusubtype & 0xffffff) != CPU_SUBTYPE_ARM64E)
 		return;
 	if (access(BAKED "/map.txt", R_OK) != 0)
 	{
 		if (verbose)
-			_simple_dprintf(2, "applehost: no " BAKED "/map.txt\n");
+			LOG("applehost: no " BAKED "/map.txt\n");
 		return;
 	}
 	if (!map_cache())
 	{
-		_simple_dprintf(2, "applehost: cannot map the dyld cache of " BAKED "\n");
+		LOG("applehost: cannot map the dyld cache of " BAKED "\n");
 		_exit(71);
 	}
 	uint64_t entry = map_apple_dyld(BAKED "/dyld");
@@ -593,7 +628,7 @@ void darling_apple_host(const struct mach_header_64* program, const char** argv)
 		entry = map_apple_dyld("/usr/lib/dyld");
 	if (!entry)
 	{
-		_simple_dprintf(2, "applehost: no arm64e dyld at " BAKED "/dyld or /usr/lib/dyld\n");
+		LOG("applehost: no arm64e dyld at " BAKED "/dyld or /usr/lib/dyld\n");
 		_exit(71);
 	}
 	// the program itself (mldr mapped it): its own reads of the thread register
@@ -611,7 +646,7 @@ void darling_apple_host(const struct mach_header_64* program, const char** argv)
 	if (!trap_system_calls())
 		_exit(71);
 	if (verbose)
-		_simple_dprintf(2, "applehost: Apple's dyld at 0x%llx, entry 0x%llx\n", APPLE_DYLD_BASE, entry);
+		LOG("applehost: Apple's dyld at 0x%llx, entry 0x%llx\n", APPLE_DYLD_BASE, entry);
 	// the stack as mldr built it: the program's header, argc, argv, envp, apple
 	enter(entry, (uint64_t) (argv - 2), t->apple_tsd);
 }
