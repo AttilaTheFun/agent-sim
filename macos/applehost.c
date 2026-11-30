@@ -1410,6 +1410,14 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			}
 		}
 		break;
+	case 357: // getaudit_addr
+		// The audit session of the process. The emulation has none (session 0), and LaunchServices stops a program
+		// whose session is 0 (WindowServer, as it makes the console session). One session for everything here,
+		// numbered as launchd's first on a Mac; loginwindow making a user's own is still to come.
+		ret = bsd(nr, args);
+		if (ret == 0 && args[0] && args[1] >= 48 && *(int32_t*) (args[0] + 36) == 0)
+			*(int32_t*) (args[0] + 36) = 100000;
+		break;
 	case 454: // system_override
 		ret = 0; // launchd, as shutdown begins: system-wide I/O throttling and the like set aside; there is none
 		break;
