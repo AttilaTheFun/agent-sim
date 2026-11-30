@@ -293,3 +293,26 @@ if "started suspended: a stopped process" not in s:
     assert s.count(old) == 1
     s = s.replace(old, "		LINUX_SYSCALL(__NR_kill, LINUX_SYSCALL(__NR_getpid), 19 /* SIGSTOP */); // started suspended: a stopped process\n")
     open(p, "w").write(s)
+
+# "/.resolve/<flags>/<path>" (macOS 26+) is <path> resolved under the rules the number names (no symlinks, no
+# firmlinks and the like): what Setup Assistant's framework builds to look for /var/db/.AppleSetupDone, so that
+# loginwindow took every boot for the first and started Setup Assistant. Taken literally the path is a tree that is
+# not there. The prefix is dropped; of the rules, none is kept. (One for patches/darling-arm64 once iOS needs it.)
+p = src + "/linux_premigration/vchroot_userspace.c"
+s = open(p).read()
+if '"/.resolve/"' not in s:
+    old = """	if (*input_path == '\\0')
+		return -LINUX_ENOENT;
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, """	if (strncmp(input_path, "/.resolve/", 10) == 0)
+	{
+		const char* rest = input_path + 10;
+		while (*rest >= '0' && *rest <= '9')
+			rest++;
+		if (rest > input_path + 10 && *rest == '/')
+			input_path = rest;
+	}
+
+""" + old)
+    open(p, "w").write(s)
