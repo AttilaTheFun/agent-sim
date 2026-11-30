@@ -162,6 +162,7 @@ static void log_line(const char* format, ...) __attribute__((format(printf, 1, 2
 static int trace_pid;
 static bool trace_terse; // a trace asked for by the root: without the system calls, which are too many to read across processes
 static uint64_t cache_base, cache_size;
+static uint64_t cache_inode; // the baked cache's main file, as the cache's dynamic data names it
 static char os_build[32]; // the root's ProductBuildVersion
 static bool keep_stderr;
 static bool log_shared;
@@ -1188,6 +1189,23 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 					ret = 0;
 		}
 		break;
+	case 427: // fsgetpath(buffer, size, fsid, object)
+		// The file of the dyld cache, which dyld and the log tools find by the file system and object ID that the
+		// cache's dynamic data holds (the emulation cannot go from an ID to a path): the cache as Apple ships it,
+		// where a Mac has it, if the root has kept it (the log's format strings are read from it), or the baked one.
+		ret = bsd(nr, args);
+		if (ret < 0 && cache_inode && (uint64_t) args[3] == cache_inode && args[0])
+		{
+			const char* original = "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e";
+			const char* path = access(original, R_OK) == 0 ? original : BAKED "/dyld_shared_cache_arm64e";
+			size_t need = strlen(path) + 1;
+			if ((size_t) args[1] >= need)
+			{
+				memcpy((void*) args[0], path, need);
+				ret = (long) need;
+			}
+		}
+		break;
 	case 454: // system_override
 		ret = 0; // launchd, as shutdown begins: system-wide I/O throttling and the like set aside; there is none
 		break;
@@ -1938,6 +1956,7 @@ static bool map_cache(void)
 			{
 				uint32_t fsid[2] = { (uint32_t) st.st_dev, 0 };
 				uint64_t inode = st.st_ino;
+				cache_inode = inode;
 				memcpy(d + 16, fsid, 8);
 				memcpy(d + 24, &inode, 8);
 			}
