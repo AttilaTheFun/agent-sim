@@ -2204,6 +2204,7 @@ static struct linux_sigaction previous_fault[32];
 static long backtrace_call;
 static int backtraces_left = -1;
 static uint64_t dump_at;
+static long watch_selector = -1;
 
 static void backtrace_of_call(long nr, const struct linux_mcontext* mc)
 {
@@ -2226,6 +2227,9 @@ static void backtrace_of_call(long nr, const struct linux_mcontext* mc)
 			// "dump <seconds>": that long after the process started, every thread that is in a call, once
 			if (strncmp(text, "dump ", 5) == 0)
 				dump_at = mach_absolute_time() + (uint64_t) atol(text + 5) * 1000000000ull;
+			// "selector <number>": the callers of every IOConnectCallMethod with that selector
+			if (strncmp(text, "selector ", 9) == 0)
+				watch_selector = atol(text + 9);
 		}
 	}
 	if (dump_at && mach_absolute_time() > dump_at)
@@ -2252,9 +2256,13 @@ static void backtrace_of_call(long nr, const struct linux_mcontext* mc)
 			}
 		}
 	}
-	if (!backtraces_left || nr != backtrace_call)
+	bool selected = false;
+	if (watch_selector >= 0 && nr == -47 && mc->x[0] && !(mc->x[1] & MACH64_MSG_VECTOR) && (uint32_t) (mc->x[4] >> 32) == 2865)
+		selected = ((const uint32_t*) mc->x[0])[8] == (uint32_t) watch_selector;
+	if (!selected && (!backtraces_left || nr != backtrace_call))
 		return;
-	backtraces_left--;
+	if (!selected)
+		backtraces_left--;
 	LOG("applehost: call %ld from 0x%llx, lr 0x%llx\n", nr, mc->pc - 4, mc->x[30] & 0x0000ffffffffffffull);
 	uint64_t fp = mc->x[29];
 	for (int i = 0; i < 24 && fp > 0x1000 && !(fp & 7); i++)
