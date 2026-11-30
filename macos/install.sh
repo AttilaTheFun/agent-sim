@@ -68,6 +68,21 @@ static std::string lowerPath() {
 """ + anchor, 1)
 open(p, 'w').write(s)
 PY
+# darlingserver: the container's processes get Linux's bottom-up address layout, so that what Linux places itself
+# (memory darlingserver maps into a process, out-of-line message data, native libraries) is below macOS's 47-bit limit
+# for user addresses, not at 0xffff...: Apple's malloc packs pointers into fewer bits and refuses those.
+grep -q ADDR_COMPAT_LAYOUT "$D/src/external/darlingserver/src/darlingserver.cpp" || python3 - "$D/src/external/darlingserver/src/darlingserver.cpp" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "	detachStdio();\n	std::string mldrPath = DarlingServer::Config::defaultMldrPath();"
+assert old in s
+s = s.replace(old, """	// inherited by every process of the container
+	personality(personality(0xffffffff) | ADDR_COMPAT_LAYOUT);
+""" + old, 1)
+s = s.replace("#include <", "#include <sys/personality.h>\n#include <", 1)
+open(p, 'w').write(s)
+PY
 # mldr: of a universal file's arm64 slices, arm64e before the ones it does not know (macOS 27's files carry a third
 # slice, subtype 12, after arm64e; "the last one" took it)
 grep -q mldr_subtype_rank "$D/src/startup/mldr/fat_slice.c" || python3 - "$D/src/startup/mldr/fat_slice.c" <<'PY'
