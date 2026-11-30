@@ -1514,7 +1514,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		const uint32_t* got = (const uint32_t*) args[nr == 476 ? 3 : 2];
 		LOG("applehost:   getattrlist: common 0x%x volume 0x%x dir 0x%x file 0x%x fork 0x%x, options 0x%lx = %ld: %x %x %x %x %x %x %x %x\n", asked[1], asked[2],
 			asked[3], asked[4], asked[5], args[nr == 476 ? 5 : 4], ret, ret == 0 && got ? got[0] : 0, ret == 0 && got ? got[1] : 0, ret == 0 && got ? got[2] : 0,
-			ret == 0 && got ? got[3] : 0, ret == 0 && got ? got[4] : 0, ret == 0 && got ? got[5] : 0, ret == 0 && got ? got[6] : 0, ret == 0 && got ? got[7] : 0);
+			ret == 0 && got ? got[3] : 0, ret == 0 && got ? got[4] : 0, ret == 0 && got ? got[5] : 0, ret == 0 && got ? got[6] : 0, ret == 0 && got ? got[7] : 0);		if (ret == 0 && got && asked[2] && args[nr == 476 ? 4 : 3] >= 96)
+			LOG("applehost:   getattrlist: room %ld; %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x\n", args[nr == 476 ? 4 : 3], got[8], got[9], got[10], got[11],
+				got[12], got[13], got[14], got[15], got[16], got[17], got[18], got[19], got[20], got[21], got[22], got[23]);
 	}
 	if (verbose && !trace_terse && (nr == 374 || nr == 375))
 	{
