@@ -11377,7 +11377,7 @@ index 363e7eb..2025fb2 100644
 -		item = ev->events;
 -		nevents = ev->nevents;
 +		// Increase the amount of running threads
-+		if (constrained && darling_x86sim_arm64 && wq_event == NULL)
++		if (constrained && wq_event == NULL)
 +		{
 +			libsimple_lock_lock(&wq_cpend_lock);
 +			if (wq_cpend_n < (int) (sizeof(wq_cpend_flags) / sizeof(wq_cpend_flags[0])))
