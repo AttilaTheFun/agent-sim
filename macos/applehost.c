@@ -130,7 +130,22 @@ struct thread_entry
 	long tid; // 0: free
 	uint64_t native_tp;
 	uint64_t apple_tsd;
+	uint64_t* kernel_tsd; // the kernel side's TSD of the thread (Darling's libraries')
 };
+
+// The emulation reads a few facts about the calling thread from "its TSD", which it takes for Darling's libpthread's:
+// who it is (pthread_self, which the workqueue code hands back to start_wqthread), its Mach port, its QoS. They are
+// Apple's libpthread's to keep, in Apple's TSD: copied into the kernel side's at every crossing.
+static inline void mirror_tsd(const struct thread_entry* t)
+{
+	const uint64_t* apple = (const uint64_t*) t->apple_tsd;
+	if (t->kernel_tsd && apple[0])
+	{
+		t->kernel_tsd[0] = apple[0]; // pthread_self
+		t->kernel_tsd[3] = apple[3]; // mach_thread_self
+		t->kernel_tsd[4] = apple[4]; // the QoS class
+	}
+}
 #define THREADS 4096
 static struct thread_entry threads[THREADS];
 static uint64_t zero_tsd[512]; // a thread's TSD before its libpthread sets one: reads answer zero
@@ -392,6 +407,7 @@ static long mach_msg2(long* a)
 #define SYS_bsdthread_register 366
 #define LINUX_NR_munmap 215
 #define KERNEL_TSD_SIZE 0x8000
+#define MACH_TRAP_thread_self_ 27
 
 struct registration_data // libpthread's _pthread_registration_data, its first fields
 {
@@ -411,18 +427,21 @@ struct jump
 
 // the kernel side's TSD of a thread Apple's libpthread made: a block of its own, laid out as Darling's libpthread
 // lays out a thread (its TSD at darling_tsd_offset), with the slots Darling's libraries read before they write
-static void kernel_identity(void)
+static uint64_t* kernel_identity(uint64_t self)
 {
 	long block = linux_syscall(0, KERNEL_TSD_SIZE, 3, 0x22 /* MAP_PRIVATE | MAP_ANONYMOUS */, -1, 0, LINUX_NR_mmap);
 	if (block < 0 && block > -4096)
-		return;
+		return NULL;
 	uint64_t* tsd = (uint64_t*) (block + darling_tsd_offset);
-	tsd[0] = block;                         // pthread_self
-	tsd[1] = block + KERNEL_TSD_SIZE - 64;  // where errno is
+	tsd[0] = self;                          // pthread_self: Apple's (mirror_tsd)
+	tsd[1] = block + KERNEL_TSD_SIZE - 64;  // where the kernel side's errno is
 	_thread_set_tsd_base(tsd);
+	long none[9] = { 0 };
+	tsd[3] = (uint32_t) mach(MACH_TRAP_thread_self_, none);
+	return tsd;
 }
 
-static struct thread_entry* adopt(uint64_t apple_tsd)
+static struct thread_entry* adopt(uint64_t self, uint64_t apple_tsd)
 {
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, true);
@@ -436,8 +455,10 @@ static struct thread_entry* adopt(uint64_t apple_tsd)
 	{
 		// a new thread (or a Linux thread ID used again)
 		t->native_tp = tp;
-		kernel_identity();
+		t->kernel_tsd = kernel_identity(self);
 	}
+	else if (t->kernel_tsd)
+		t->kernel_tsd[0] = self;
 	t->apple_tsd = apple_tsd;
 	// the emulation starts its threads with signals blocked; Apple's code needs its system calls delivered
 	unsigned long sigsys_bit = 1ul << (LINUX_SIGSYS - 1);
@@ -451,7 +472,7 @@ struct jump applehost_adopt_thread(uint64_t self)
 	// a thread of Darling's own libpthread (the kernel side's helpers): its structures are the kernel side's
 	if (self >= KERNEL_SIDE || !apple_thread_start)
 		return (struct jump) { darling_thread_start, 0 };
-	struct thread_entry* t = adopt(self + apple_tsd_offset);
+	struct thread_entry* t = adopt(self, self + apple_tsd_offset);
 	return (struct jump) { apple_thread_start, t->apple_tsd };
 }
 
@@ -460,7 +481,7 @@ struct jump applehost_adopt_wqthread(uint64_t self)
 {
 	if (!apple_wqthread_start)
 		return (struct jump) { darling_wqthread_start, 0 };
-	struct thread_entry* t = adopt(self + apple_tsd_offset);
+	struct thread_entry* t = adopt(self, self + apple_tsd_offset);
 	return (struct jump) { apple_wqthread_start, t->apple_tsd };
 }
 
@@ -734,6 +755,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			struct thread_entry* child = thread_entry(tid, true);
 			child->native_tp = t->native_tp;
 			child->apple_tsd = t->apple_tsd;
+			child->kernel_tsd = t->kernel_tsd;
 			mc->x[1] = 1;
 		}
 		else if (ret > 0)
@@ -785,6 +807,7 @@ static void sigsys(int sig, void* info, void* uc)
 		linux_syscall(1, 0, 0, 0, 0, 0, 94); // exit_group
 	}
 	set_tp(t->native_tp);
+	mirror_tsd(t);
 	int nr = (int) mc->x[16];
 	if ((uint32_t) nr == PLATFORM_SYSCALL)
 	{
@@ -1469,6 +1492,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	struct thread_entry* t = thread_entry(tid, true);
 	t->native_tp = get_tp();
 	t->apple_tsd = (uint64_t) zero_tsd;
+	t->kernel_tsd = (uint64_t*) (self + darling_tsd_offset);
 	*kernel->signal_enter = signal_enter;
 	*kernel->signal_exit = signal_exit;
 	*kernel->app_handler_enter = app_handler_enter;
