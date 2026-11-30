@@ -1313,7 +1313,12 @@ private:
 			if (size < 8 || at + size > length)
 				break;
 			if (getenv("IOKITD_TRACE"))
-				fprintf(stderr, "iokitd: GPU command 0x%x, %u bytes\n", command, size - 8);
+			{
+				char text[2 * 32 + 1] = "";
+				for (uint32_t i = 0; i < size - 8 && i < 32; i++)
+					snprintf(text + 2 * i, 3, "%02x", stream[at + 8 + i]);
+				fprintf(stderr, "iokitd: GPU command 0x%x, %u bytes: %s\n", command, size - 8, text);
+			}
 			if (command == 0x1a && size - 8 >= 584)
 			{
 				if (!to)
