@@ -181,6 +181,11 @@ void registerAppleServices(ServiceRegistry* registry)
 			@"Writable": @YES,
 			@"Open": @YES,
 			@"IOClass": [NSString stringWithUTF8String: m.cls],
+			// (a disk's icon, which its storage driver names on a Mac: diskarbitrationd makes no disk without one)
+			@"IOMediaIcon": @{
+				@"CFBundleIdentifier": @"com.apple.iokit.IOStorageFamily",
+				@"IOBundleResourceFile": @"Internal.icns",
+			},
 		}];
 		if (m.role)
 			properties[@"Role"] = @[ [NSString stringWithUTF8String: m.role] ];
