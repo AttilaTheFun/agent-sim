@@ -379,6 +379,10 @@ public:
 	}
 };
 
+// (IOMobileFramebuffer's selectors by name, read out of the framework: 3 GetLayerDefaultSurface, 4 SwapBegin, 5
+// SwapEnd, 6 SwapWait, 7 GetID, 8 GetDisplaySize, 12 RequestPowerChange, 17 SetGammaTable, 22 SetDisplayDevice, 25
+// GetDigitalOutState, 27 GetGammaTable, 50 SetBrightnessCorrection, 57 GetColorRemapMode, 72 Enable/
+// DisableNotifications, 74 SupportedFrameInfo, 78 SetBlock, 83 CopyLayerDisplayedSurface, 84 SetContrast, 88 open)
 // WindowServer's connection to the display (IOMobileFramebuffer's user client). Selectors as WindowServer uses them
 // on a virtual Mac; the ones answered here: 8 the display's size, 4 a swap begins (its ID comes back), 5 a swap is
 // submitted (a 1760-byte record naming the surfaces of its layers). The rest is taken and answered with zeroes.
@@ -428,6 +432,9 @@ public:
 		else if (selector == 83 && arguments->scalarOutputCount >= 1)
 			// the display's own surface, as a "port": WindowServer hands the number to IOSurfaceRoot's lookup (34)
 			arguments->scalarOutput[0] = kAppleSurfacePortBase | displaySurface()->id;
+		else if (selector == 25 && arguments->scalarOutputCount >= 1)
+			// GetDigitalOutState: the display is connected (0, and WindowServer turns its power off again)
+			arguments->scalarOutput[0] = getenv("IOKITD_DIGITAL_OUT") ? strtoul(getenv("IOKITD_DIGITAL_OUT"), nullptr, 0) : 1;
 		else if (selector == 72 && arguments->scalarInputCount >= 3)
 		{
 			// A callback is registered: the function, what to hand it, and which kind of notification it is for
