@@ -61,6 +61,11 @@
   restart it, instead of timing out.
 - The README opens with the dino-game clip.
 
+- arm64: a signal no longer overwrites what Apple's code keeps below its stack pointer. Darwin lets a function use
+  the 128 bytes there (the red zone); Linux puts a signal's frame on them when the handler runs on the interrupted
+  stack, which Darling let every signal but the fault ones do. Every handler now starts on the alternate stack
+  (patches/darling-arm64, xnu). A program hit by it saw data change under it at random.
+
 ## 0.1.0
 
 First release.
