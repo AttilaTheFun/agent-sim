@@ -387,18 +387,235 @@ public:
 	}
 };
 
+// Memory the kernel would map into the program that asks (the GPU's shared pages and queues): a file here, named in
+// an answer by a word applehost knows (the top 24 bits say so, then 16 bits of which memory, the connection's
+// "client memory" type, and 24 bits of an offset into it). applehost maps the file where the answer goes and writes
+// the address in the word's place (macos/applehost.c, client memory words).
+static const uint64_t kClientMemoryWord = 0x415056ull << 40;
+static inline uint64_t clientMemoryWord(uint32_t type, uint32_t offset = 0)
+{
+	return kClientMemoryWord | ((uint64_t) (type & 0xffff) << 24) | (offset & 0xffffff);
+}
+
+struct SharedMemory
+{
+	int fd = -1;
+	uint8_t* bytes = nullptr;
+	size_t size = 0;
+
+	bool make(size_t length)
+	{
+		static unsigned made;
+		char name[64];
+		snprintf(name, sizeof(name), "/iokitd-gpu-%d-%u", getpid(), ++made);
+		fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+		if (fd < 0)
+			return false;
+		shm_unlink(name);
+		if (ftruncate(fd, length) != 0)
+			return false;
+		void* memory = mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		if (memory == MAP_FAILED)
+			return false;
+		bytes = (uint8_t*) memory;
+		size = length;
+		return true;
+	}
+};
+
+// Metal's connection to a virtual Mac's GPU (AppleParavirtGPU's user client of type 5, the IOGPU family's device
+// connection): what Apple's Metal plugin for it, AppleParavirtGPUMetalIOGPUFamily, asks as it makes its device, and
+// what a virtual Mac answers (macos/metal-probe: traced on one). Selectors:
+//   2    the family's configuration (536 bytes)      0   memory limits (64 bytes)
+//   5    the device's ID and two shared regions      265 the host's capabilities (292 bytes, AppleParavirt's own)
+//   7    a command queue (its number and ID)         16  a notification queue (shared: an IODataQueue) and its ID
+//   28   a command queue takes a notification queue  30  a queue's priority
+// and the connection's traps (IOConnectTrap), which applehost sends as selector 0x10000 + the trap's index with the
+// trap's six arguments and the caller's Linux process ID as scalars; the answer's first scalar is what the trap
+// returns, and its bytes are records (argument index, length, then the bytes, padded to 8) to copy to where that
+// argument points:
+//   257  three addresses in the second shared region     260  a command queue is ready
+// The rest (resources, shared command memory, submitting) is taken and answered with zeroes for now.
+class ParavirtGPUClient : public AppleUserClient
+{
+public:
+	ParavirtGPUClient(uint32_t type) : AppleUserClient("AppleParavirtGPU", type, 0, nullptr) {}
+
+	enum : uint32_t { kMemoryFirstRegion = 1, kMemorySecondRegion = 2, kMemoryNotificationQueues = 0x100 };
+	enum : uint32_t { kTrapBase = 0x10000 };
+
+	void setNotificationPort(uint32_t type, mach_port_t port, uint64_t reference)
+	{
+		m_notificationPorts[reference] = port;
+	}
+
+	IOReturn clientMemory(uint32_t type, int* fd, uint64_t* size) override
+	{
+		auto found = m_memory.find(type);
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: AppleParavirtGPUUserClient memory %u%s\n", type, found == m_memory.end() ? ": none" : "");
+		if (found == m_memory.end())
+			return kIOReturnUnsupported;
+		*fd = found->second.fd;
+		*size = found->second.size;
+		return kIOReturnSuccess;
+	}
+
+	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments* arguments) override
+	{
+		IOReturn result = AppleUserClient::externalMethod(selector, arguments);
+		uint8_t* out = (uint8_t*) arguments->structureOutput;
+		uint32_t room = out ? arguments->structureOutputSize : 0;
+		const uint64_t* in = arguments->scalarInput;
+		switch (selector)
+		{
+		case 2:
+			if (room >= 536)
+			{
+				uint32_t* words = (uint32_t*) out;
+				words[0] = 0x290000;
+				words[1] = 1;
+				words[2] = 4;
+				words[5] = 0x20;
+				for (uint32_t i = 0; i < 32; i++)
+					words[6 + i] = i * 4;
+			}
+			break;
+		case 0:
+			if (room >= 64)
+			{
+				*(uint32_t*) (out + 0x18) = 1;
+				*(uint64_t*) (out + 0x20) = 0x2aaaac000ull; // two thirds of a 16 GB machine's memory
+				*(uint32_t*) (out + 0x2c) = 2;
+			}
+			break;
+		case 5:
+			if (room >= 32 && region(kMemoryFirstRegion, 0x20000) && region(kMemorySecondRegion, 0x20000))
+			{
+				uint64_t* words = (uint64_t*) out;
+				words[0] = globalID();
+				words[1] = clientMemoryWord(kMemoryFirstRegion);
+				words[2] = clientMemoryWord(kMemorySecondRegion);
+				words[3] = 0x4000;
+			}
+			break;
+		case 265:
+			if (room >= sizeof(kHostCapabilities))
+				memcpy(out, kHostCapabilities, sizeof(kHostCapabilities));
+			break;
+		case 7:
+			if (room >= 16)
+			{
+				uint64_t* words = (uint64_t*) out;
+				words[0] = ++m_commandQueues;
+				words[1] = globalID();
+			}
+			break;
+		case 16:
+			if (room >= 16)
+			{
+				// an IODataQueue: its size, where it is read and written from, then its entries
+				uint32_t entries = arguments->scalarInputCount > 0 ? (uint32_t) in[0] : 0x100;
+				uint32_t entrySize = arguments->scalarInputCount > 1 ? (uint32_t) in[1] : 0x28;
+				uint32_t queueSize = (entries + 1) * (entrySize + 4);
+				uint32_t number = ++m_notificationQueues;
+				SharedMemory* memory = region(kMemoryNotificationQueues + number, (queueSize + 12 + 0x3fff) & ~0x3fffu);
+				if (!memory)
+					return kIOReturnNoMemory;
+				*(uint32_t*) memory->bytes = queueSize;
+				uint64_t* words = (uint64_t*) out;
+				words[0] = clientMemoryWord(kMemoryNotificationQueues + number);
+				words[1] = number;
+			}
+			break;
+		case 30:
+			if (arguments->scalarOutputCount >= 1)
+				arguments->scalarOutput[0] = arguments->scalarInputCount > 0 ? in[0] : 1;
+			break;
+		case kTrapBase + 257:
+		{
+			// three addresses in the second shared region (what is there is the program's own to write)
+			static const uint32_t offsets[3] = { 0xc000, 0x18000, 0x18004 };
+			uint32_t used = 0;
+			for (uint32_t i = 0; i < 3 && used + 16 <= room; i++, used += 16)
+			{
+				uint32_t* record = (uint32_t*) (out + used);
+				record[0] = i;
+				record[1] = 8;
+				*(uint64_t*) (record + 2) = clientMemoryWord(kMemorySecondRegion, offsets[i]);
+			}
+			arguments->structureOutputSize = used;
+			break;
+		}
+		default:
+			if (selector >= kTrapBase)
+				arguments->structureOutputSize = 0;
+			break;
+		}
+		return result;
+	}
+
+private:
+	SharedMemory* region(uint32_t type, size_t size)
+	{
+		auto found = m_memory.find(type);
+		if (found != m_memory.end())
+			return &found->second;
+		SharedMemory memory;
+		if (!memory.make(size))
+			return nullptr;
+		return &(m_memory[type] = memory);
+	}
+
+	// IDs the kernel gives what it makes (queues, resources): one counter for the machine, 0x6_0000_0000 upwards
+	static uint64_t globalID()
+	{
+		static uint64_t last = 0x600000000ull;
+		return ++last;
+	}
+
+	// The host's capabilities as a virtual Mac on Apple silicon reports them (selector 265): the limits and
+	// features Metal's plugin shows as the device's (their names are in the plugin: MSAASamples, ..., HostChipID, a
+	// byte for each that says it is defined, then the Metal shader version), as traced.
+	static const uint8_t kHostCapabilities[292];
+
+	std::map<uint32_t, SharedMemory> m_memory;
+	std::map<uint64_t, mach_port_t> m_notificationPorts;
+	uint32_t m_commandQueues = 0, m_notificationQueues = 0;
+};
+
+const uint8_t ParavirtGPUClient::kHostCapabilities[292] = {
+	0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00,
+	0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0xff, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+	0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x07, 0x00, 0x02, 0x00,
+	0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+	0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x01, 0x00, 0x10, 0x00, 0x00, 0x00, 0xff, 0x0f, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+	0xf1, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
+	0x03, 0x00, 0x00, 0x00, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+	0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+	0x01, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x01,
+	0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x40, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+	0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+	0x01, 0x01, 0x01, 0x00,
+};
+
 // IOConnectSetNotificationPort (Darling's iokitd has only a stub of it; install.sh renames that one)
 extern "C" kern_return_t is_io_connect_set_notification_port_64(mach_port_t connection, uint32_t type, mach_port_t port,
 	io_user_reference_t reference)
 {
 	IOObject* object = IOObject::lookup(connection);
 	bool display = object && strcmp(object->className(), "AppleParavirtDisplayUserClient") == 0;
+	bool gpu = object && strcmp(object->className(), "AppleParavirtGPUUserClient") == 0;
 	if (getenv("IOKITD_TRACE"))
 		fprintf(stderr, "iokitd: %s notification port 0x%x for type %u, reference 0x%llx%s\n", object ? object->className() : "?",
-			port, type, (unsigned long long) reference, display ? "" : ": not supported");
-	if (!display)
+			port, type, (unsigned long long) reference, display || gpu ? "" : ": not supported");
+	if (display)
+		static_cast<ParavirtDisplayClient*>(object)->setNotificationPort(type, port, reference);
+	else if (gpu)
+		static_cast<ParavirtGPUClient*>(object)->setNotificationPort(type, port, reference);
+	else
 		return KERN_NOT_SUPPORTED;
-	static_cast<ParavirtDisplayClient*>(object)->setNotificationPort(type, port, reference);
 	return KERN_SUCCESS;
 }
 
@@ -628,6 +845,7 @@ void registerAppleServices(ServiceRegistry* registry)
 	});
 	if (accelerator)
 		gpu->superclass = "IOAccelerator";
+	gpu->makeClient = [](uint32_t type) -> IOUserClient* { return new ParavirtGPUClient(type); };
 	registry->registerService(gpu);
 	gpu->registerInPlane(kIOServicePlane, "AppleParavirtGPU", IORegistryEntry::root());
 	static AppleService* display = new AppleService("AppleParavirtDisplay", @{

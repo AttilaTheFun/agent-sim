@@ -484,6 +484,111 @@ static long client_memory(uint32_t connection, uint32_t reply_port, uint32_t mem
 	return result;
 }
 
+// A word of an answer from iokitd that names memory of the connection where a kernel's answer has an address (the
+// GPU's shared regions and queues; macos/iokitd/AppleServices.mm, clientMemoryWord): 0x415056 in its top 24 bits,
+// then 16 bits of which memory and 24 of an offset into it. The memory is mapped here once for a connection and the
+// word becomes the address.
+static struct { uint32_t connection, type; uint64_t address; } client_maps[512];
+
+static uint64_t client_memory_address(uint32_t connection, uint32_t reply_port, uint32_t type)
+{
+	for (unsigned i = 0; i < sizeof(client_maps) / sizeof(client_maps[0]); i++)
+		if (client_maps[i].address && client_maps[i].connection == connection && client_maps[i].type == type)
+			return client_maps[i].address;
+	uint64_t address = 0, size = 0;
+	long result = client_memory(connection, reply_port, type, &address, &size);
+	if (verbose)
+		LOG("applehost[%d]: connection 0x%x, memory %u = 0x%lx: 0x%llx + 0x%llx\n", trace_pid, connection, type, result, address, size);
+	if (result != 0)
+		return 0;
+	for (unsigned i = 0; i < sizeof(client_maps) / sizeof(client_maps[0]); i++)
+		if (!client_maps[i].address)
+		{
+			client_maps[i].connection = connection;
+			client_maps[i].type = type;
+			client_maps[i].address = address;
+			break;
+		}
+	return address;
+}
+
+static void client_memory_words(uint32_t connection, uint32_t reply_port, char* bytes, uint32_t length)
+{
+	for (uint32_t at = 0; at + 8 <= length; at += 8)
+	{
+		uint64_t word;
+		memcpy(&word, bytes + at, 8);
+		if ((word >> 40) != 0x415056)
+			continue;
+		uint64_t address = client_memory_address(connection, reply_port, (uint32_t) (word >> 24) & 0xffff);
+		word = address ? address + (word & 0xffffff) : 0;
+		memcpy(bytes + at, &word, 8);
+	}
+}
+
+// iokit_user_client_trap (IOConnectTrap0 to 6): a call into the kernel's driver with six words, some of them
+// addresses the driver reads and writes. iokitd gets it as a method of the connection, 0x10000 + the trap's index,
+// with the six words and this process's Linux ID (it reads what they point to itself); its answer's first scalar is
+// what the trap returns, and its bytes are records of what to write where an argument points: the argument's
+// index, a length, the bytes (padded to 8), client memory words in them made addresses.
+#define MACH_TRAP_iokit_user_client 100
+static long user_client_trap(long* a)
+{
+	uint32_t connection = (uint32_t) a[0], index = (uint32_t) a[1];
+	long none[9] = { 0 };
+	uint32_t reply_port = (uint32_t) mach(26 /* mach_reply_port */, none);
+	uint32_t message[1200];
+	memset(message, 0, 160);
+	message[0] = 0x1513;
+	message[1] = 140;
+	message[2] = connection;
+	message[3] = reply_port;
+	message[5] = 2865; // io_connect_method
+	message[7] = 1;    // (the data representation: little-endian)
+	message[8] = 0x10000 + index;
+	message[9] = 7;
+	uint64_t scalars[7] = { (uint64_t) a[2], (uint64_t) a[3], (uint64_t) a[4], (uint64_t) a[5], (uint64_t) a[6], (uint64_t) a[7],
+		(uint64_t) linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */) };
+	memcpy(&message[10], scalars, sizeof(scalars));
+	// (no bytes in, none out of line; room for 4096 bytes and 16 scalars out)
+	message[29] = 4096;
+	message[30] = 16;
+	long send[9] = { (long) message, 3, 140, sizeof(message), reply_port, 0, 0, 0, 0 };
+	long r = mach(MACH_TRAP_mach_msg_overwrite, send);
+	long result = 0xe00002bc; // kIOReturnError
+	if (r == 0 && message[5] == 2965)
+	{
+		result = (int) message[8];
+		if (result == 0 && message[1] >= 44)
+		{
+			uint32_t length = message[9];
+			char* bytes = (char*) &message[10];
+			const uint32_t* after = (const uint32_t*) (bytes + ((length + 3) & ~3u));
+			uint64_t returned = 0;
+			if (after[0] >= 1)
+				memcpy(&returned, after + 1, 8);
+			result = (long) returned;
+			for (uint32_t at = 0; at + 8 <= length; )
+			{
+				uint32_t argument, size;
+				memcpy(&argument, bytes + at, 4);
+				memcpy(&size, bytes + at + 4, 4);
+				if (argument >= 6 || at + 8 + size > length)
+					break;
+				client_memory_words(connection, reply_port, bytes + at + 8, size);
+				if (a[2 + argument])
+					memcpy((void*) a[2 + argument], bytes + at + 8, size);
+				at += 8 + ((size + 7) & ~7u);
+			}
+		}
+	}
+	long drop[9] = { task_self_name, reply_port, 1 /* the receive right */, -1 };
+	mach(19 /* mach_port_mod_refs */, drop);
+	if (verbose)
+		LOG("applehost[%d]: user client trap %u on 0x%x (%lx, %lx, %lx, %lx) = 0x%lx\n", trace_pid, index, connection, a[2], a[3], a[4], a[5], result);
+	return result;
+}
+
 static long mach_msg2(long* a)
 {
 	uint64_t data = a[0], options = a[1];
@@ -667,6 +772,14 @@ static long mach_msg2(long* a)
 		// where the kernel's has addresses (macos/iokitd/AppleServices.mm). The surface's memory and its two shared
 		// regions are mapped here and their addresses written in.
 		uint32_t* r = (uint32_t*) (rcv_addr ? rcv_addr : data);
+		if (r[5] == 2965 && r[8] == 0 && r[1] >= 44 + r[9])
+		{
+			// (any client memory words in what a connection answers, among its bytes and its scalars)
+			client_memory_words(remote, local, (char*) r + 40, r[9]);
+			uint32_t* scalars = (uint32_t*) ((char*) r + 40 + ((r[9] + 3) & ~3u));
+			if (scalars[0] <= 16 && (char*) (scalars + 1) + 8 * scalars[0] <= (char*) r + r[1])
+				client_memory_words(remote, local, (char*) (scalars + 1), 8 * scalars[0]);
+		}
 		if (r[5] == 2965 && r[8] == 0 && r[9] >= 128 && r[1] >= 40 + r[9])
 		{
 			uint64_t record[3];
@@ -1788,6 +1901,8 @@ static void sigsys(int sig, void* info, void* uc)
 			mc->x[0] = low_map((uint64_t*) args[1], args[2], args[3], (int) args[5]);
 		else if (-nr == MACH_TRAP_mach_msg2)
 			mc->x[0] = mach_msg2(args);
+		else if (-nr == MACH_TRAP_iokit_user_client)
+			mc->x[0] = user_client_trap(args);
 		else if (-nr == 48 || -nr == 49 || (-nr >= 51 && -nr <= 53))
 			mc->x[0] = 0; // macx_swapon, macx_swapoff, macx_triggers, backing store: launchd turns swap on at boot; there is none to turn
 		else
