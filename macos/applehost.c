@@ -139,9 +139,14 @@ static struct thread_entry* thread_entry(long tid, bool make)
 // System calls from Apple's code
 
 // XNU's numbers
+#define HOST_PAGE 0x1000ull
 #define SYS_fork 2
 #define SYS_pipe 42
+#define SYS_msync 65
 #define SYS_vfork 66
+#define SYS_munmap 73
+#define SYS_mprotect 74
+#define SYS_madvise 75
 #define SYS_crossarch_trap 38
 #define SYS_shared_region_check_np 294
 #define SYS_proc_info 336
@@ -179,7 +184,6 @@ static long mach(long nr, long* a)
 // Darling's emulation has the trap it replaced, mach_msg_overwrite_trap, which reads the header from the message.
 #define MACH_TRAP_vm_deallocate 12
 #define MACH_TRAP_vm_protect 14
-#define HOST_PAGE 0x1000ull
 #define MACH_TRAP_mach_msg_overwrite 32
 #define MACH_TRAP_mach_msg2 47
 #define MACH64_SEND_MSG 1ull
@@ -268,6 +272,18 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	long ret;
 	switch (nr)
 	{
+	case SYS_msync:
+	case SYS_munmap:
+	case SYS_mprotect:
+	case SYS_madvise:
+	{
+		// XNU: the pages the range touches, whatever its start (Linux wants an aligned start)
+		uint64_t offset = args[0] & (HOST_PAGE - 1);
+		args[0] -= offset;
+		args[1] += offset;
+		ret = bsd(nr, args);
+		break;
+	}
 	case SYS_shared_region_check_np:
 		// the cache is mapped, at its own address. (-1 is not an address: dyld says it is done with
 		// map_with_linking_np; NULL neither: it gives its shared region up.)
