@@ -860,6 +860,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			if (now != last)
 			{
 				LOG("applehost[%d]: watch: \"%s\" is %d times in memory at call %ld (bsd %ld next)\n", trace_pid, watch_pattern, now, call, nr);
+				find_in_heap(watch_pattern, false);
 				last = now;
 			}
 		}
