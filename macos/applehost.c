@@ -1420,6 +1420,19 @@ static void sigsys(int sig, void* info, void* uc)
 		memcpy(args, &mc->x[0], 9 * sizeof(long));
 		if (verbose && !trace_terse)
 			LOG("applehost: mach %d (%lx, %lx, %lx, %lx)\n", -nr, args[0], args[1], args[2], args[3]);
+		// semaphore_timedwait_trap, semaphore_timedwait_signal_trap: the time is two 32-bit numbers, in registers whose
+		// upper halves hold what the caller left there (Apple's libdispatch: the other half of its mach_timespec_t).
+		// Taken as 64 bits, the wait is over at once ("timed out"), and whatever waits with a timeout spins.
+		if (-nr == 38)
+		{
+			args[1] = (uint32_t) args[1];
+			args[2] = (uint32_t) args[2];
+		}
+		if (-nr == 39)
+		{
+			args[2] = (uint32_t) args[2];
+			args[3] = (uint32_t) args[3];
+		}
 		if (verbose && !trace_terse && -nr == 24 && args[1])
 			LOG("applehost: mach_port_construct: options 0x%x, limit %u, more 0x%llx\n", ((const uint32_t*) args[1])[0], ((const uint32_t*) args[1])[1],
 				((const uint64_t*) args[1])[1]);
