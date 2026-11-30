@@ -264,6 +264,8 @@ static long mach(long nr, long* a)
 #define MACH_TRAP_vm_map 15
 #define MACH_TRAP_task_self 28
 static uint64_t low_cursor = LOW_START;
+static char watch_pattern[128];
+static long watch_every = 50;
 static struct low_range
 {
 	uint64_t address, size;
@@ -274,11 +276,11 @@ static uint64_t hex(const char** p);
 
 // A diagnostic: where a string is in the program's memory (the memory low_map gave it), with what surrounds it. Read
 // through /proc/self/mem, which answers an error for memory that is gone.
-static void find_in_heap(const char* pattern)
+static int find_in_heap(const char* pattern, bool quiet)
 {
 	long fd = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */);
 	if (fd < 0)
-		return;
+		return -1;
 	static char chunk[0x10000 + 64];
 	size_t length = strlen(pattern);
 	bool at_end = length > 1 && pattern[length - 1] == '$'; // "...$": only where the string ends there
@@ -317,12 +319,14 @@ static void find_in_heap(const char* pattern)
 						text[k] = c >= 32 && c < 127 ? c : c == 0 ? '.' : '?';
 					}
 					text[48] = 0;
-					LOG("applehost:   memory 0x%llx: %s\n", at + j, text);
+					if (!quiet)
+						LOG("applehost:   memory 0x%llx: %s\n", at + j, text);
 					found++;
 				}
 		}
 	}
 	linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
+	return found;
 }
 
 static long low_map(uint64_t* address, uint64_t size, uint64_t mask, int prot)
@@ -827,6 +831,21 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		else
 			LOG("applehost: bsd %ld (%lx, %lx, %lx, %lx) from %llx\n", nr, args[0], args[1], args[2], args[3], mc->pc - 4);
 	}
+	if (watch_pattern[0])
+	{
+		// a diagnostic: how often the watched string is in memory, said whenever that changes (checked every few calls)
+		static long calls;
+		static int last = -2;
+		if (__atomic_add_fetch(&calls, 1, __ATOMIC_RELAXED) % watch_every == 0)
+		{
+			int now = find_in_heap(watch_pattern, true);
+			if (now != last)
+			{
+				LOG("applehost[%d]: watch: \"%s\" is %d times in memory at call %ld (bsd %ld next)\n", trace_pid, watch_pattern, now, calls, nr);
+				last = now;
+			}
+		}
+	}
 	if (verbose && (nr == 520 || nr == 521) && args[4])
 		LOG("applehost[%d]: %s: %s\n", trace_pid, nr == 521 ? "abort_with_payload" : "terminate_with_payload", (const char*) args[4]);
 	if (verbose && !trace_terse && nr == 521)
@@ -851,7 +870,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			if (n > 0)
 			{
 				pattern[n] = 0;
-				find_in_heap(pattern);
+				find_in_heap(pattern, false);
 			}
 		}
 	}
@@ -1771,6 +1790,18 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	if (verbose)
 		LOG("applehost[%d]: %s %s %s\n", trace_pid, path, argc > 1 ? argv[1] : "", argc > 2 ? argv[2] : "");
 	keep_stderr = verbose && getpid() == 1;
+	{
+		// <root>/private/var/db/applehost-watch: a string to watch for in this process's memory
+		int fd = verbose ? open("/private/var/db/applehost-watch", O_RDONLY) : -1;
+		if (fd >= 0)
+		{
+			ssize_t n = read(fd, watch_pattern, sizeof(watch_pattern) - 1);
+			close(fd);
+			while (n > 0 && (watch_pattern[n - 1] == '\n' || watch_pattern[n - 1] == 0))
+				n--;
+			watch_pattern[n > 0 ? n : 0] = 0;
+		}
+	}
 	kernel = __darling_applehost_interface();
 	*kernel->apple_userland = true;
 	// Darling's libpthread's TSD, in its thread structure
