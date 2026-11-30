@@ -579,6 +579,8 @@ static struct own_sysctl
 	{ "security.mac.amfi.allow_only_platform_code", { 0 }, 4 },
 	{ "security.mac.img4.ignition_blob", { 0 }, 4 },
 	{ "security.mac.lockdown_mode_state", { 0 }, 4 },
+	{ "security.mac.lockdown_mode_state_public", { 0 }, 4 },
+	{ "net.necp.drop_dest_level", { 0 }, 4 },
 };
 
 static int own_sysctl_index(const char* name, size_t length)
