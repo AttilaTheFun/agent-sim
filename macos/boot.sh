@@ -9,7 +9,8 @@ export DPREFIX=${DPREFIX:-$HOME/.macos-prefix}
 LOG=$(mktemp /tmp/macos-boot.XXXXXX)
 stop() { for p in $(ps -eo pid,args | awk -v d="darlingserver $DPREFIX" 'index($0, d) && !/awk/ {print $1}'); do kill -9 "$p"; done; }
 stop; sleep 1
-env ${APPLEHOST_VERBOSE:+APPLEHOST_VERBOSE=1} DARLING_LOWER_PATH=$ROOT DSERVER_INIT_LOG=$LOG DSERVER_INIT=$INIT setsid timeout "$WAIT" darling shell true > /dev/null 2>&1 < /dev/null &
+# (a small environment: process 1 inherits it)
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" DPREFIX="$DPREFIX" ${APPLEHOST_VERBOSE:+APPLEHOST_VERBOSE=1} DARLING_LOWER_PATH="$ROOT" DSERVER_INIT_LOG="$LOG" DSERVER_INIT="$INIT" setsid timeout "$WAIT" darling shell true > /dev/null 2>&1 < /dev/null &
 sleep "$WAIT"; sleep 1
 stop
 if [ -n "$APPLEHOST_VERBOSE" ]; then

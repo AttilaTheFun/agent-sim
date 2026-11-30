@@ -23,10 +23,22 @@ How a process is put together (`applehost.c` has the long version):
 | `make-root.sh` | Apple's system volume and cache into a root directory |
 | `run-init.sh`, `boot.sh` | a container on that root: a script, or Apple's launchd, as its first process |
 
-State (2026-11-30, macOS 27.0.1 26A434): Apple's bash, zsh, perl, awk, ls, ps, sysctl, plutil, sqlite3, curl, ssh,
-sw_vers and the like run, with threads and pipes; twenty process launches take under a second. Apple's launchd starts
-as process 1 and reaches its idle state ("entering ondemand mode"); it starts no daemon yet. No graphics.
+State (2026-11-30, macOS 27.0.1 26A434, in one Nimbus container lease):
+
+- Command-line programs run: Apple's bash, zsh, perl, awk, ls, ps, sysctl, plutil, sqlite3, curl, ssh, sw_vers and
+  the like, with threads, pipes, fork, exec and posix_spawn. Fifty launches of `/usr/bin/true` take 0.52 s; an idle
+  process is 14 MB (PSS), 1.7 MB of it private.
+- Apple's launchd runs as process 1: it passes its early boot tasks ("Early boot complete. Continuing system boot.."),
+  bootstraps the system domain and starts its exec helper (xpcproxy) for more than sixty services. It then stops
+  itself ("failed to marshall spawnattrs", in its packing of a service's launch constraints); no service program has
+  started yet.
+- No graphics.
+
+Seeing what happens: `APPLEHOST_VERBOSE=1` in a process's environment traces it and what it starts (system calls with
+paths, what is written, kevents, sysctl names, faults with a backtrace, abort reasons). A file
+`<root>/private/var/db/applehost-verbose` asks for a short trace of every process (launchd's children get a clean
+environment) in `/tmp/applehost-trace.log`. `ipsw dyld a2s <cache> <address>` names an address of the cache.
 
 Known gaps: a Darling-native program cannot be started from an Apple one (it would inherit the filter); a thread
-Apple's libpthread made runs its system calls on its own stack; time zone links resolve to "too many levels of
-symbolic links"; `xcrun`-style tools need Xcode in the root.
+Apple's libpthread made runs its system calls on its own stack; launchd's log socket fills up (its reader is not
+woken); `xcrun`-style tools need Xcode in the root; the mount phases of boot are a stand-in (`make-root.sh`).
