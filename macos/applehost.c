@@ -102,7 +102,7 @@ static uint64_t zero_tsd[512]; // a thread's TSD before its libpthread sets one:
 static bool verbose;
 static int log_fd = 2; // the process's stderr as it was at exec: Apple's code may point 2 elsewhere (dyld does, for process 1)
 #define LOG(...) _simple_dprintf(log_fd, __VA_ARGS__)
-static uint64_t cache_base;
+static uint64_t cache_base, cache_size;
 
 static inline uint64_t get_tp(void)
 {
@@ -220,6 +220,12 @@ static long mach_msg2(long* a)
 	if (verbose)
 		LOG("applehost: mach_msg2: options 0x%llx, id %u to 0x%x (reply to 0x%x), %u bytes, receive %u bytes on 0x%x\n", options, id,
 			remote, local, send_size, rcv_size, rcv_name);
+	if (verbose && (options & MACH64_SEND_MSG) && send_size >= 56)
+	{
+		const uint32_t* q = (const uint32_t*) data;
+		LOG("applehost: mach_msg2: sent %x %x %x %x %x %x %x %x %x %x %x %x %x %x\n", q[6], q[7], q[8], q[9], q[10], q[11], q[12], q[13],
+			q[14], q[15], q[16], q[17], q[18], q[19]);
+	}
 	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
 	if (verbose && (options & 2) && ret == 0)
 	{
@@ -405,6 +411,19 @@ static void fault(int sig, void* info, void* uc)
 			break;
 		fp = frame[0];
 	}
+	// what the code was saying: the strings of the cache that its registers and stack point to
+	for (int i = 0; i < 31 + 160; i++)
+	{
+		uint64_t v = i < 31 ? mc->x[i] : ((const uint64_t*) mc->sp)[i - 31];
+		if (v < cache_base || v >= cache_base + cache_size)
+			continue;
+		const unsigned char* text = (const unsigned char*) v;
+		int n = 0;
+		while (n < 200 && (text[n] == '\n' || text[n] == '\t' || (text[n] >= 32 && text[n] < 127)))
+			n++;
+		if (n >= 8 && text[n] == 0)
+			LOG("applehost:   \"%s\"\n", (const char*) text);
+	}
 	// Darling's handler next: the instruction faults again once this one is no longer in the way
 	linux_syscall(sig, (long) &previous_fault[sig], 0, 8, 0, 0, LINUX_NR_rt_sigaction);
 	if (apple)
@@ -565,6 +584,11 @@ static bool map_cache(void)
 		{
 			const char* p = line + 5;
 			cache_base = hex(&p);
+		}
+		else if (strncmp(line, "size ", 5) == 0)
+		{
+			const char* p = line + 5;
+			cache_size = hex(&p);
 		}
 		else if (strncmp(line, "dynamic ", 8) == 0)
 		{
