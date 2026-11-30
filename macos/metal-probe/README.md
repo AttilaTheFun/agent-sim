@@ -2,7 +2,7 @@
 
 For the Metal device container macOS needs (macos/README.md): Apple's plugin for a virtual Mac's GPU
 (`AppleParavirtGPUMetalIOGPUFamily`) talks to its kernel side through IOKit. `probe.swift` is a small Metal program
-(`device`, `queue`, `texture`, or `clear`: a render pass that clears a texture, read back) and `trace.py` runs it under
+(`device`, `queue`, `texture`, `clear`: a render pass that clears a texture, read back; `library` and `draw`: a shader from source and a triangle with it) and `trace.py` runs it under
 lldb on a real virtual Mac and writes down each IOKit call it makes, with what went in and what came back:
 
     swiftc -O probe.swift -o probe

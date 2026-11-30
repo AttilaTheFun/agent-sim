@@ -24,6 +24,23 @@ def u64(process, address):
     error = lldb.SBError()
     return process.ReadUnsignedFromMemory(address, 8, error) if address else 0
 
+REGIONS = {}   # address -> (size, what)
+
+def nonzero_prefix(process, address, size, most=2048):
+    error = lldb.SBError()
+    data = process.ReadMemory(address, min(size, most), error)
+    if not error.Success() or not data:
+        return "?"
+    end = len(data)
+    while end > 0 and data[end - 1] == 0:
+        end -= 1
+    return data[:end].hex() + (" (+%d zero)" % (len(data) - end) if end < len(data) else "")
+
+def dump_regions(process, log):
+    for address in sorted(REGIONS):
+        size, what = REGIONS[address]
+        log.write("   region %s 0x%x+0x%x [%s]\n" % (what, address, size, nonzero_prefix(process, address, size)))
+
 def pgtrace(debugger, command, result, internal_dict):
     args = command.split()
     exe, stage, out = args[0], args[1], args[2]
@@ -79,8 +96,15 @@ def pgtrace(debugger, command, result, internal_dict):
             line += " connection 0x%x type %d options 0x%x" % (x[0] & 0xffffffff, x[1] & 0xffffffff, x[5] & 0xffffffff)
             after = ("map", x[3], x[4])
         elif name.startswith("IOConnectTrap"):
-            line += " connection 0x%x index %d args %s" % (x[0] & 0xffffffff, x[1] & 0xffffffff, " ".join("0x%x" % v for v in x[2:8]))
-            after = ("trap",)
+            count_args = int(name[-1])
+            line += " connection 0x%x index %d args %s" % (x[0] & 0xffffffff, x[1] & 0xffffffff, " ".join("0x%x" % v for v in x[2:2 + count_args]))
+            for v in x[2:2 + count_args]:
+                if v > 0x100000000 and v < 0x800000000000:
+                    line += "\n   at 0x%x [%s]" % (v, hexs(process, v, 256))
+            log.write(line + "\n")
+            dump_regions(process, log)
+            line = "   (returns)"
+            after = ("trap", x[2:2 + count_args])
         else:
             line += " " + " ".join("0x%x" % v for v in x[:6])
             after = ("plain",)
@@ -97,8 +121,26 @@ def pgtrace(debugger, command, result, internal_dict):
             n = u32(process, out_count_p)
             size = u64(process, out_size_p)
             line += "; %d scalars out [%s]; %d bytes out [%s]" % (n, " ".join("0x%x" % u64(process, outputs + 8 * i) for i in range(min(n, 16))), size, hexs(process, out_struct, size))
+            # shared memory the kernel side maps into the program: an address and a size among the first words out
+            if size >= 16 and size <= 128 and out_struct:
+                words = [u64(process, out_struct + 8 * i) for i in range(size // 8)]
+                for i, w in enumerate(words):
+                    if w > 0x100000000 and w < 0x800000000000 and (w & 0x3fff) == 0 and w not in REGIONS:
+                        length = 0x4000
+                        for other in words[i + 1:i + 6]:
+                            if 0x4000 <= (other & 0xffffffff) <= 0x4000000 and (other & 0xfff) == 0:
+                                length = other & 0xffffffff
+                                break
+                        REGIONS[w] = (length, "selector %d word %d" % (x[1] & 0xffffffff, i))
         elif after and after[0] == "open":
             line += "; connection 0x%x" % u32(process, after[1])
+        elif after and after[0] == "trap":
+            for v in after[1]:
+                if v > 0x100000000 and v < 0x800000000000:
+                    line += "\n   after, at 0x%x [%s]" % (v, hexs(process, v, 256))
+            log.write(line + "\n")
+            dump_regions(process, log)
+            line = "   (regions after)"
         elif after and after[0] == "map":
             address, size = u64(process, after[1]), u64(process, after[2])
             line += "; at 0x%x size 0x%x first [%s]" % (address, size, hexs(process, address, min(size, 256)))
