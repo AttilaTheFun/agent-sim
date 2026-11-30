@@ -203,6 +203,8 @@ static struct thread_entry* thread_entry(long tid, bool make)
 #define SYS_setsid 147
 #define SYS___sysctl 202
 #define SYS_audit_session_self 428
+#define SYS_coalition 458
+#define SYS_coalition_info 459
 #define SYS_dup2 90
 #define SYS_mprotect 74
 #define SYS_madvise 75
@@ -731,6 +733,22 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			}
 			ret = session;
 		}
+		break;
+	case SYS_coalition:
+	{
+		// launchd puts each service's processes in coalitions (resource accounting groups). There is no accounting
+		// here: creating one answers a new ID, the rest succeed.
+		static uint64_t next_coalition = 2;
+		if (args[0] == 1 /* COALITION_OP_CREATE */ && args[1])
+			*(uint64_t*) args[1] = __atomic_fetch_add(&next_coalition, 1, __ATOMIC_RELAXED);
+		ret = 0;
+		break;
+	}
+	case SYS_coalition_info:
+		// (flavor, &cid, buffer, &size): nothing measured
+		if (args[2] && args[3])
+			memset((void*) args[2], 0, *(size_t*) args[3]);
+		ret = 0;
 		break;
 	case SYS_setsid:
 		// process 1 is made a session leader before it is started; launchd makes itself one and takes "you are one"
