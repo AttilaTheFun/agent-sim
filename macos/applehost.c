@@ -210,7 +210,11 @@ static struct thread_entry* thread_entry(long tid, bool make)
 #define SYS_shared_region_check_np 294
 #define SYS_proc_info 336
 #define SYS___mac_syscall 381
+#define SYS_ulock_wait 515
+#define SYS_ulock_wake 516
 #define SYS_objc_bp_assist_cfg_np 535
+#define SYS_ulock_wait2 544
+#define ULF_NO_ERRNO 0x01000000
 #define SYS_map_with_linking_np 550
 #define PROC_INFO_CALL_SET_DYLD_IMAGES 15
 #define AMFI_CHECK_DYLD_POLICY_SELF 0x5a
@@ -805,6 +809,13 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	}
 	if (verbose)
 		LOG("applehost: bsd %ld = %ld\n", nr, ret);
+	if ((nr == SYS_ulock_wait || nr == SYS_ulock_wake || nr == SYS_ulock_wait2) && (args[0] & ULF_NO_ERRNO))
+	{
+		// XNU's answer to these with ULF_NO_ERRNO: the error, negative, as the call's value (no carry)
+		mc->x[0] = ret;
+		mc->pstate &= ~PSTATE_C;
+		return;
+	}
 	answer(mc, ret);
 }
 
