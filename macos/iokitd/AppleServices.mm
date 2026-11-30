@@ -754,6 +754,11 @@ public:
 					hostPrivateTexture(*(const uint32_t*) (asked + 12), asked + 0x10);
 			}
 			break;
+		case 258:
+			// (a texture is let go: its reference)
+			if (arguments->structureInput && arguments->structureInputSize >= 4)
+				hostForgetTexture(*(const uint32_t*) arguments->structureInput);
+			break;
 		case 261:
 			// A texture over a buffer's memory (MTLBuffer's newTextureWithDescriptor:offset:bytesPerRow:): a number
 			// for it, its reference, the operation that makes it (0x37) and its size, the reference again, the
@@ -767,6 +772,7 @@ public:
 				bool taken = false;
 				if (buffer && host())
 				{
+					hostForgetTexture(reference);
 					vkmtl::TextureDescription d = described(asked + 40);
 					vkmtl::Writer made;
 					made.u64(m_hostBase | kHostTexture | reference).u64(buffer).put(&d, sizeof(d));
@@ -936,6 +942,7 @@ private:
 	{
 		if (!hostBuffer(number))
 			return;
+		hostForgetTexture(reference);
 		vkmtl::TextureDescription d = described(packed);
 		std::vector<uint8_t> answer;
 		bool taken = false;
@@ -962,6 +969,21 @@ private:
 			fprintf(stderr, "iokitd: GPU texture %u at the host: %s\n", reference, taken ? "made" : "refused");
 	}
 
+	// A texture's reference is given out again once the texture is gone, and what the host kept under it (a
+	// surface's memory to copy a drawing back into, say) is then another texture's: the host forgets the old one
+	// before a new one takes the reference, and when the program lets a texture go (method 258).
+	void hostForgetTexture(uint32_t reference)
+	{
+		MetalHost* to = host();
+		if (!to || !m_hostTextures.count(reference))
+			return;
+		vkmtl::Writer gone;
+		gone.u64(m_hostBase | kHostTexture | reference);
+		to->send(vkmtl::kObjectDelete, gone.bytes);
+		m_hostTextures.erase(reference);
+		m_hostUploads.erase(reference);
+	}
+
 	// The format the host keeps a texture of the GPU's own in. Apple's extended-range 10-bit formats (550, alpha
 	// in a second plane, which SwiftUI's renderer draws its layers into; 552 to 555) are no formats of the host's:
 	// such a texture is one of 16-bit floats there, which holds the same values and more. Nothing reads its
@@ -976,6 +998,7 @@ private:
 		MetalHost* to = host();
 		if (!to)
 			return;
+		hostForgetTexture(reference);
 		vkmtl::TextureDescription d = described(packed);
 		d.pixelFormat = hostFormat(d.pixelFormat);
 		vkmtl::Writer made;
@@ -1207,6 +1230,7 @@ private:
 			}
 			m_hostSurfaces[surfaceID] = true;
 		}
+		hostForgetTexture(reference);
 		vkmtl::TextureDescription d = described(packed);
 		vkmtl::Writer made;
 		made.u64(m_hostBase | kHostTexture | reference).u64(m_hostBase | kHostSurface | surfaceID).put(&d, sizeof(d));
