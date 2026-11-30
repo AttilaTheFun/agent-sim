@@ -741,6 +741,36 @@ public:
 					hostPrivateTexture(*(const uint32_t*) (asked + 12), asked + 0x10);
 			}
 			break;
+		case 261:
+			// A texture over a buffer's memory (MTLBuffer's newTextureWithDescriptor:offset:bytesPerRow:): a number
+			// for it, its reference, the operation that makes it (0x37) and its size, the reference again, the
+			// buffer's reference, the offset and the bytes a row (64 bits each), then the packed description.
+			// WindowServer draws from such: color ramps, masks, a single pixel of a color.
+			if (arguments->structureInput && arguments->structureInputSize >= 40 + 39)
+			{
+				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
+				uint32_t reference = *(const uint32_t*) (asked + 4);
+				uint64_t buffer = hostBufferFor(*(const uint32_t*) (asked + 20));
+				bool taken = false;
+				if (buffer && host())
+				{
+					vkmtl::TextureDescription d = described(asked + 40);
+					vkmtl::Writer made;
+					made.u64(m_hostBase | kHostTexture | reference).u64(buffer).put(&d, sizeof(d));
+					made.u64(*(const uint64_t*) (asked + 24)).u64(*(const uint64_t*) (asked + 32)).u32(0).u32(0);
+					std::vector<uint8_t> answer;
+					taken = host()->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+					if (taken)
+						m_hostTextures[reference] = true;
+					if (getenv("IOKITD_TRACE"))
+						fprintf(stderr, "iokitd: GPU texture %u over buffer %u (%llu by %llu, format %u, at %llu, %llu bytes a row) at the host: %s\n", reference,
+							*(const uint32_t*) (asked + 20), (unsigned long long) d.width, (unsigned long long) d.height, d.pixelFormat,
+							(unsigned long long) *(const uint64_t*) (asked + 24), (unsigned long long) *(const uint64_t*) (asked + 32), taken ? "made" : "refused");
+				}
+				else if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: GPU texture %u over buffer %u: no such buffer at the host\n", reference, *(const uint32_t*) (asked + 20));
+			}
+			break;
 		case 260:
 			// A shader function: where its code is (a metallib, in the buffer that is the resource of the second word,
 			// from the offset and of the length that follow), then the operation that makes it (0xf, with the
