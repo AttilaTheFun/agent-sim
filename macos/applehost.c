@@ -1266,6 +1266,42 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		break;
 	}
+	case 220: // getattrlist(path, attrlist, buffer, size, options)
+	case 228: // fgetattrlist(fd, attrlist, buffer, size, options)
+	case 476: // getattrlistat(fd, path, attrlist, buffer, size, options)
+	{
+		// ATTR_VOL_MOUNTEDDEVICE: "overlay" from the emulation, as in statfs. The device the root is said to be on,
+		// /dev/disk3s1s1 (Time Machine's look at a volume, which LaunchServices takes for every bundle it registers,
+		// throws on a name that is no device's). The string is a reference in the buffer (offset from the reference,
+		// length): the new one is put at the end and the reference pointed at it.
+		const uint32_t* asked = (const uint32_t*) args[nr == 476 ? 2 : 1];
+		char* buffer = (char*) args[nr == 476 ? 3 : 2];
+		size_t room = (size_t) args[nr == 476 ? 4 : 3];
+		bool device = asked && (asked[2] & 0x8000);
+		ret = bsd(nr, args);
+		if (ret == 0 && device && buffer && room >= 4)
+		{
+			uint32_t total = *(uint32_t*) buffer;
+			static const char name[] = "/dev/disk3s1s1";
+			for (uint32_t at = 4; at + 8 <= total && total <= room; at += 4)
+			{
+				int32_t offset = *(int32_t*) (buffer + at);
+				uint32_t length = *(uint32_t*) (buffer + at + 4);
+				if (length != 8 || offset <= 0 || at + (uint32_t) offset + 8 > total || memcmp(buffer + at + offset, "overlay", 8) != 0)
+					continue;
+				uint32_t end = (total + 7) & ~7u;
+				if (end + sizeof(name) + 1 > room)
+					break;
+				memset(buffer + total, 0, end - total);
+				memcpy(buffer + end, name, sizeof(name));
+				*(int32_t*) (buffer + at) = (int32_t) (end - at);
+				*(uint32_t*) (buffer + at + 4) = sizeof(name);
+				*(uint32_t*) buffer = (end + sizeof(name) + 3) & ~3u;
+				break;
+			}
+		}
+		break;
+	}
 	case 427: // fsgetpath(buffer, size, fsid, object)
 		// The file of the dyld cache, which dyld and the log tools find by the file system and object ID that the
 		// cache's dynamic data holds (the emulation cannot go from an ID to a path): the cache as Apple ships it,
