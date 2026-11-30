@@ -608,7 +608,10 @@ void registerAppleServices(ServiceRegistry* registry)
 	// machine is): AppleParavirtGPU, the accelerator, and below it AppleParavirtDisplay, which WindowServer drives
 	// through IOMobileFramebuffer connections. For now both are only there, with the properties a real one shows and
 	// connections that take any call: what WindowServer asks of them is in iokitd's trace.
-	static AppleService* gpu = new AppleService("AppleParavirtGPU", @{
+	// (IOKITD_NO_ACCELERATOR: the display without an accelerator above it. Metal's plugin for the real one speaks the
+	// host's paravirtual protocol, which nothing here answers: its device stops the program that makes it.)
+	bool accelerator = !getenv("IOKITD_NO_ACCELERATOR");
+	static AppleService* gpu = new AppleService("AppleParavirtGPU", accelerator ? @{
 		@"IOClass": @"AppleParavirtGPU",
 		@"IOMatchCategory": @"IOAccelerator",
 		@"IONameMatch": @"paravirtualizedgraphics,gpu",
@@ -617,8 +620,14 @@ void registerAppleServices(ServiceRegistry* registry)
 		@"MetalPluginClassName": @"AppleParavirtDevice",
 		@"DisplayPortCount": @1,
 		@"SurfaceList": @[],
+	} : @{
+		@"IOClass": @"AppleParavirtGPU",
+		@"IONameMatch": @"paravirtualizedgraphics,gpu",
+		@"IONameMatched": @"paravirtualizedgraphics,gpu",
+		@"DisplayPortCount": @1,
 	});
-	gpu->superclass = "IOAccelerator";
+	if (accelerator)
+		gpu->superclass = "IOAccelerator";
 	registry->registerService(gpu);
 	gpu->registerInPlane(kIOServicePlane, "AppleParavirtGPU", IORegistryEntry::root());
 	static AppleService* display = new AppleService("AppleParavirtDisplay", @{
