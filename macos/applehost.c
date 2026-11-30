@@ -2243,7 +2243,8 @@ static void patch_image_text(const struct mach_header_64* mh, uint64_t slide)
 			if (!(sect->flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) || sect->size == 0)
 				continue;
 			uint64_t start = sect->addr + slide;
-			uint64_t page = start & ~0x3fffULL, end = (start + sect->size + 0x3fff) & ~0x3fffULL;
+			// (the host's pages, 4K: the image's segments end on those, and the next one is not mapped yet)
+			uint64_t page = start & ~(HOST_PAGE - 1), end = (start + sect->size + HOST_PAGE - 1) & ~(HOST_PAGE - 1);
 			if (mprotect((void*) page, end - page, PROT_READ | PROT_WRITE) != 0)
 			{
 				LOG("applehost: cannot make %.16s writable\n", sect->sectname);
