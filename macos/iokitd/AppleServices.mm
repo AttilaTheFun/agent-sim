@@ -20,6 +20,7 @@
 #include <IOKit/IOCFUnserialize.h>
 #include <mach/mach_time.h>
 #include "MetalHost.h"
+#include "IOAsyncCompletion.h"
 #import <Foundation/Foundation.h>
 
 // The service each connection was opened on (IOConnectGetService)
@@ -399,6 +400,19 @@ public:
 
 	mach_port_t m_ports[16] = {};
 	uint64_t m_references[16] = {};
+	uint64_t m_callbacks[16][2] = {};
+
+	// One notification of a kind, with its arguments, to the callback registered for it
+	void notify(uint32_t type, const uint64_t* arguments, uint32_t count)
+	{
+		if (type >= sizeof(m_ports) / sizeof(m_ports[0]) || !m_ports[type] || !m_callbacks[type][0])
+			return;
+		uint64_t reference[8] = { kIOAsyncReference64Flag, m_callbacks[type][0], m_callbacks[type][1] };
+		IOReturn sent = iokitSendAsyncCompletion(m_ports[type], reference, 8, kIOReturnSuccess, arguments, count);
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: display notification of kind %u (0x%llx%s) = 0x%x\n", type, count > 0 ? (unsigned long long) arguments[0] : 0,
+				count > 1 ? ", ..." : "", sent);
+	}
 
 	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments* arguments) override
 	{
@@ -414,6 +428,24 @@ public:
 		else if (selector == 83 && arguments->scalarOutputCount >= 1)
 			// the display's own surface, as a "port": WindowServer hands the number to IOSurfaceRoot's lookup (34)
 			arguments->scalarOutput[0] = kAppleSurfacePortBase | displaySurface()->id;
+		else if (selector == 72 && arguments->scalarInputCount >= 3)
+		{
+			// A callback is registered: the function, what to hand it, and which kind of notification it is for
+			// (0 a display is plugged in or out, 1 power, 9 a reset is asked for). The notifications come as
+			// IOKit's completion messages on the port set for that kind, which IOKit's run loop source turns into
+			// a call of the function. A display is there from the start: said so at once (hot-plug, state 1).
+			uint32_t type = (uint32_t) arguments->scalarInput[2];
+			if (type < sizeof(m_ports) / sizeof(m_ports[0]))
+			{
+				m_callbacks[type][0] = arguments->scalarInput[0];
+				m_callbacks[type][1] = arguments->scalarInput[1];
+				if (type == 0 && !getenv("IOKITD_NO_HOTPLUG"))
+				{
+					uint64_t state[2] = { 1, 0 };
+					notify(0, state, 2);
+				}
+			}
+		}
 		else if (selector == 5 && arguments->structureInput && arguments->structureInputSize && swaps <= 16)
 		{
 			char path[64];
