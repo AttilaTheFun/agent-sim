@@ -525,6 +525,10 @@ public:
 		case 5:
 			if (room >= 32 && region(kMemoryFirstRegion, 0x20000) && region(kMemorySecondRegion, 0x20000))
 			{
+				// (the second region as a virtual Mac lays it out: 0xc000 bytes of resources' slots, read-only to the
+				// program there; then 0xc000 of the ring of "dirty" resources the program writes, whose length in
+				// entries, of 36 bytes after 12, is its second word; then where the ring is read and written from)
+				*(uint32_t*) (m_memory[kMemorySecondRegion].bytes + 0xc004) = 0x555;
 				uint64_t* words = (uint64_t*) out;
 				words[0] = globalID();
 				words[1] = clientMemoryWord(kMemoryFirstRegion);
