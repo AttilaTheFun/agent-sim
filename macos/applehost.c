@@ -890,6 +890,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		else
 			LOG("applehost: bsd %ld (%lx, %lx, %lx, %lx) from %llx\n", nr, args[0], args[1], args[2], args[3], mc->pc - 4);
 	}
+	if (verbose && (nr == SYS_munmap || nr == 361) && (uint64_t) args[0] >= KERNEL_SIDE)
+		LOG("applehost[%d]: bsd %ld frees 0x%lx + 0x%lx (kernel-side addresses)%s\n", trace_pid, nr, args[0], args[1], nr == 361 ? ": a thread ends" : "");
 	if (watch_pattern[0])
 	{
 		// a diagnostic: how often the watched string is in memory, said whenever that changes (checked every few calls)
@@ -1311,6 +1313,8 @@ static void sigsys(int sig, void* info, void* uc)
 		if (verbose && !trace_terse && -nr == 24 && args[1])
 			LOG("applehost: mach_port_construct: options 0x%x, limit %u, more 0x%llx\n", ((const uint32_t*) args[1])[0], ((const uint32_t*) args[1])[1],
 				((const uint64_t*) args[1])[1]);
+		if (verbose && -nr == MACH_TRAP_vm_deallocate && (uint64_t) args[1] >= KERNEL_SIDE)
+			LOG("applehost[%d]: vm_deallocate frees 0x%lx + 0x%lx (kernel-side addresses)\n", trace_pid, args[1], args[2]);
 		if (-nr == MACH_TRAP_vm_deallocate || -nr == MACH_TRAP_vm_protect)
 		{
 			// XNU takes any range and acts on the pages it touches (Apple's malloc trims its regions by unaligned
