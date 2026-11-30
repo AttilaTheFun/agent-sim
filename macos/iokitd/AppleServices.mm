@@ -321,8 +321,9 @@ public:
 		}
 		else if (selector == 4 && arguments->scalarOutputCount >= 1)
 			arguments->scalarOutput[0] = ++swaps;
-		else if (selector == 25 && arguments->scalarOutputCount >= 1)
-			arguments->scalarOutput[0] = kAppleSurfacePortBase | displaySurface()->id; // the display's own surface, as a "port"
+		else if (selector == 83 && arguments->scalarOutputCount >= 1)
+			// the display's own surface, as a "port": WindowServer hands the number to IOSurfaceRoot's lookup (34)
+			arguments->scalarOutput[0] = kAppleSurfacePortBase | displaySurface()->id;
 		else if (selector == 5 && arguments->structureInput && arguments->structureInputSize && swaps <= 16)
 		{
 			char path[64];
