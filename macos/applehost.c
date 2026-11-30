@@ -1041,6 +1041,18 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = 0;
 		break;
 	}
+	case 293: // identitysvc
+		// opendirectoryd registers as the kernel's resolver of identities (users and groups to UUIDs and SIDs, for
+		// file permissions) and its worker waits for a question. No file system here asks one: registering and
+		// the cache calls succeed, a worker (opcode bit 1) waits until a signal.
+		if (args[0] & 2)
+		{
+			linux_syscall(0, 0, 0, 0, 0, 0, 73 /* ppoll: nothing to wait for, no timeout */);
+			ret = -4; // EINTR
+		}
+		else
+			ret = 0;
+		break;
 	case SYS_coalition_ledger:
 		ret = 0; // limits on a coalition's ledger: none kept
 		break;
