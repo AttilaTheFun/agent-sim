@@ -26,10 +26,13 @@ if "gDarlingDylibArenaBase" not in s:
 open(p, "w").write(s)
 p = d + "/ImageLoaderMachO.cpp"
 s = open(p).read()
+# (set on first use, not by a dynamic initializer: that would take a C++ guard, which dyld cannot this early)
+lazy = "	static uintptr_t fgDarlingNextDylibAddr = 0;\n	if ( fgDarlingNextDylibAddr == 0 )\n		fgDarlingNextDylibAddr = gDarlingDylibArenaBase;"
+s = s.replace("	static uintptr_t fgDarlingNextDylibAddr = gDarlingDylibArenaBase;", lazy)
 if "gDarlingDylibArenaBase" not in s:
     old = "	static uintptr_t fgDarlingNextDylibAddr = DARLING_DYLIB_ARENA_BASE;"
     assert old in s
-    s = s.replace(old, "	static uintptr_t fgDarlingNextDylibAddr = gDarlingDylibArenaBase;", 1)
+    s = s.replace(old, lazy, 1)
     old = '#include "DarlingDylibArena.h"'
     assert old in s
     s = s.replace(old, old + '\nextern "C" { uintptr_t gDarlingDylibArenaBase = DARLING_DYLIB_ARENA_BASE; }', 1)
