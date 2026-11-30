@@ -77,6 +77,8 @@ cat > root/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist <<'PLIST'
 	<dict>
 		<key>DYLD_ROOT_PATH</key>
 		<string>/Volumes/SystemRoot/usr/local/libexec/darling</string>
+		<key>IOKITD_TRACE</key>
+		<string>1</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>

@@ -414,6 +414,53 @@ static kern_return_t own_port(mach_port_t* port)
 """ + old, 1)
     open(p, "w").write(s)
 PY
+# ... with the services Apple's own programs look for (macos/iokitd), and, with IOKITD_TRACE in its environment, what
+# it is asked: every matching dictionary with how many services matched, and every IOServiceOpen
+cp "$HERE/iokitd/AppleServices.mm" "$D/src/external/iokitd/src/AppleServices.mm"
+python3 - "$D/src/external/iokitd" <<'PY'
+import sys
+d = sys.argv[1]
+p = d + "/CMakeLists.txt"
+s = open(p).read()
+if "AppleServices.mm" not in s:
+    assert "	src/IOSurfaceRoot.mm\n" in s
+    s = s.replace("	src/IOSurfaceRoot.mm\n", "	src/IOSurfaceRoot.mm\n	src/AppleServices.mm\n", 1)
+    open(p, "w").write(s)
+p = d + "/src/main.mm"
+s = open(p).read()
+if "registerAppleServices" not in s:
+    old = "	IOPMrootDomain::registerSelf(registry);\n"
+    assert old in s
+    s = s.replace(old, old + "	registerAppleServices(registry);\n", 1)
+    old = "static void discoverAllDevices();\n"
+    assert old in s
+    s = s.replace(old, old + "void registerAppleServices(ServiceRegistry* registry);\n", 1)
+    open(p, "w").write(s)
+p = d + "/src/ServiceRegistry.mm"
+s = open(p).read()
+if "IOKITD_TRACE" not in s:
+    old = """			matching.push_back(*it);
+	}
+
+	return matching;"""
+    assert old in s
+    s = s.replace(old, """			matching.push_back(*it);
+	}
+	if (getenv("IOKITD_TRACE"))
+		fprintf(stderr, "iokitd: %zu match %s\\n", matching.size(), [[[criteria description] stringByReplacingOccurrencesOfString: @"\\n" withString: @" "] UTF8String]);
+
+	return matching;""", 1)
+    open(p, "w").write(s)
+p = d + "/src/IOService.mm"
+s = open(p).read()
+if "IOKITD_TRACE" not in s:
+    old = "	*result = s->newUserClient(connect_type, &client);\n"
+    assert old in s
+    s = s.replace(old, old + """	if (getenv("IOKITD_TRACE"))
+		fprintf(stderr, "iokitd: open %s type %u = 0x%x\\n", s->className(), connect_type, *result);
+""", 1)
+    open(p, "w").write(s)
+PY
 cd "$D/build" && ninja system_loader system_kernel mldr darlingserver darling iokitd 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
 put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }
