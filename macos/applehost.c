@@ -131,6 +131,7 @@ struct thread_entry
 	uint64_t native_tp;
 	uint64_t apple_tsd;
 	uint64_t* kernel_tsd; // the kernel side's TSD of the thread (Darling's libraries')
+	uint32_t port;        // its Mach port's name
 };
 
 // The emulation reads a few facts about the calling thread from "its TSD", which it takes for Darling's libpthread's:
@@ -459,6 +460,8 @@ static struct thread_entry* adopt(uint64_t self, uint64_t apple_tsd)
 	}
 	else if (t->kernel_tsd)
 		t->kernel_tsd[0] = self;
+	if (t->kernel_tsd)
+		t->port = (uint32_t) t->kernel_tsd[3];
 	t->apple_tsd = apple_tsd;
 	// the emulation starts its threads with signals blocked; Apple's code needs its system calls delivered
 	unsigned long sigsys_bit = 1ul << (LINUX_SIGSYS - 1);
@@ -467,21 +470,28 @@ static struct thread_entry* adopt(uint64_t self, uint64_t apple_tsd)
 }
 
 // from applehost_thread_entry: x0 is the thread (its pthread_t), the stack is the thread's own
-struct jump applehost_adopt_thread(uint64_t self)
+struct jump applehost_adopt_thread(uint64_t self, uint64_t* arguments)
 {
 	// a thread of Darling's own libpthread (the kernel side's helpers): its structures are the kernel side's
 	if (self >= KERNEL_SIDE || !apple_thread_start)
 		return (struct jump) { darling_thread_start, 0 };
 	struct thread_entry* t = adopt(self, self + apple_tsd_offset);
+	// the thread's port, its second argument: this thread's own, whatever the emulation read from a TSD
+	if (t->port)
+		arguments[1] = t->port;
 	return (struct jump) { apple_thread_start, t->apple_tsd };
 }
 
 // workqueue threads are Apple's libdispatch's only (the kernel side asks for none)
-struct jump applehost_adopt_wqthread(uint64_t self)
+struct jump applehost_adopt_wqthread(uint64_t self, uint64_t* arguments)
 {
 	if (!apple_wqthread_start)
 		return (struct jump) { darling_wqthread_start, 0 };
 	struct thread_entry* t = adopt(self, self + apple_tsd_offset);
+	if (verbose)
+		LOG("applehost: workqueue thread: self 0x%llx, port 0x%llx -> 0x%x, flags 0x%llx\n", self, arguments[1], t->port, arguments[4]);
+	if (t->port)
+		arguments[1] = t->port;
 	return (struct jump) { apple_wqthread_start, t->apple_tsd };
 }
 
@@ -495,6 +505,7 @@ __asm__(".text\n.align 2\n"
 		"	stp x4, x5, [sp, #32]\n"
 		"	stp x6, x7, [sp, #48]\n"
 		"	stp x29, x30, [sp, #64]\n"
+		"	mov x1, sp\n"
 		"	bl _applehost_adopt_thread\n"
 		"	b Lapplehost_enter_thread\n"
 		".globl _applehost_wqthread_entry\n"
@@ -504,6 +515,7 @@ __asm__(".text\n.align 2\n"
 		"	stp x4, x5, [sp, #32]\n"
 		"	stp x6, x7, [sp, #48]\n"
 		"	stp x29, x30, [sp, #64]\n"
+		"	mov x1, sp\n"
 		"	bl _applehost_adopt_wqthread\n"
 		"Lapplehost_enter_thread:\n"
 		"	mov x16, x0\n"
