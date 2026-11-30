@@ -763,6 +763,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		else
 			LOG("applehost: bsd %ld (%lx, %lx, %lx, %lx) from %llx\n", nr, args[0], args[1], args[2], args[3], mc->pc - 4);
 	}
+	if (verbose && (nr == 520 || nr == 521) && args[4])
+		LOG("applehost[%d]: %s: %s\n", trace_pid, nr == 521 ? "abort_with_payload" : "terminate_with_payload", (const char*) args[4]);
 	long ret;
 	switch (nr)
 	{
