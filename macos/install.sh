@@ -356,6 +356,7 @@ if "mldr_load_high" not in s:
 p = d + "/mldr.c"
 s = open(p).read()
 s = s.replace('		mldr_load_high = access("/System/Library/dyld/baked/map.txt", R_OK) == 0;', '		mldr_load_high = prctl(PR_GET_SECCOMP, 0, 0, 0, 0) == 2;')
+open(p, "w").write(s)
 if "mldr_load_high" not in s:
     old = """	else
 		load(filename, 0, false, argv, &mldr_load_results);
