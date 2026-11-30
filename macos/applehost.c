@@ -1825,6 +1825,10 @@ static void backtrace_of_call(long nr, const struct linux_mcontext* mc)
 			text[n > 0 ? n : 0] = 0;
 			backtrace_call = atol(text);
 			backtraces_left = backtrace_call ? 6 : 0;
+			// (a second number: that many of them instead of six)
+			const char* more = strchr(text, ' ');
+			if (backtrace_call && more && atol(more + 1) > 0)
+				backtraces_left = (int) atol(more + 1);
 			// "dump <seconds>": that long after the process started, every thread that is in a call, once
 			if (strncmp(text, "dump ", 5) == 0)
 				dump_at = mach_absolute_time() + (uint64_t) atol(text + 5) * 1000000000ull;
