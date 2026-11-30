@@ -530,6 +530,10 @@ static long mach_msg2(long* a)
 			LOG("applehost: mach_msg2: mach_ports_lookup = 0x%x, 0x%x, 0x%x\n", ports[0], ports[1], ports[2]);
 		return 0;
 	}
+	// A receive that waits in step with a sender (MACH_RCV_SYNC_WAIT, a reply to a synchronous XPC message): the port
+	// it is in step with travels where a sent message's destination does; the old trap takes it as its "notify" port.
+	if ((options & 0x4000) && !(options & MACH64_SEND_MSG))
+		priority = remote;
 	long args[9] = { (long) data, (long) (uint32_t) options, send_size, rcv_size, rcv_name, (long) timeout, priority, (long) rcv_addr, 0 };
 	if (verbose && !trace_terse)
 		LOG("applehost: mach_msg2: options 0x%llx, id %u to 0x%x (reply to 0x%x), %u bytes, receive %u bytes on 0x%x\n", options, id,
