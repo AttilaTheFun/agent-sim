@@ -265,7 +265,7 @@ static long mach(long nr, long* a)
 #define MACH_TRAP_task_self 28
 static uint64_t low_cursor = LOW_START;
 static char watch_pattern[128];
-static long watch_every = 50;
+static long watch_every = 50, watch_closely_from;
 static struct low_range
 {
 	uint64_t address, size;
@@ -836,12 +836,13 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		// a diagnostic: how often the watched string is in memory, said whenever that changes (checked every few calls)
 		static long calls;
 		static int last = -2;
-		if (__atomic_add_fetch(&calls, 1, __ATOMIC_RELAXED) % watch_every == 0)
+		long call = __atomic_add_fetch(&calls, 1, __ATOMIC_RELAXED);
+		if (call % watch_every == 0 || (watch_closely_from && call >= watch_closely_from && call < watch_closely_from + 400))
 		{
 			int now = find_in_heap(watch_pattern, true);
 			if (now != last)
 			{
-				LOG("applehost[%d]: watch: \"%s\" is %d times in memory at call %ld (bsd %ld next)\n", trace_pid, watch_pattern, now, calls, nr);
+				LOG("applehost[%d]: watch: \"%s\" is %d times in memory at call %ld (bsd %ld next)\n", trace_pid, watch_pattern, now, call, nr);
 				last = now;
 			}
 		}
@@ -1797,9 +1798,17 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		{
 			ssize_t n = read(fd, watch_pattern, sizeof(watch_pattern) - 1);
 			close(fd);
-			while (n > 0 && (watch_pattern[n - 1] == '\n' || watch_pattern[n - 1] == 0))
-				n--;
 			watch_pattern[n > 0 ? n : 0] = 0;
+			// (lines after the string: check every so many calls, from this call on every call)
+			char* line = strchr(watch_pattern, '\n');
+			if (line)
+			{
+				*line++ = 0;
+				watch_every = atol(line) > 0 ? atol(line) : 50;
+				line = strchr(line, '\n');
+				if (line)
+					watch_closely_from = atol(line + 1);
+			}
 		}
 	}
 	kernel = __darling_applehost_interface();
