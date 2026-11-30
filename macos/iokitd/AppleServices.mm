@@ -441,7 +441,24 @@ static void initEventGlobals(void* memory, size_t size)
 void registerAppleServices(ServiceRegistry* registry)
 {
 	static AppleService* hidSystem = new AppleService("IOHIDSystem", @{
-		@"HIDParameters": @{},
+		// (as a virtual Mac's registry has them; a parameter that is missing here is asked of the HID event system
+		// instead, which WindowServer does of itself before its own is open, and waits for ever)
+		@"HIDParameters": @{
+			@"HIDClickTime": @500000000ll, @"HIDClickSpace": @[ @0, @0 ], @"HIDInitialKeyRepeat": @500000000ll,
+			@"HIDKeyRepeat": @83333333ll, @"HIDPointerAcceleration": @45056, @"HIDScrollAcceleration": @20480,
+			@"HIDPointerButtonMode": @2, @"HIDF12EjectDelay": @250, @"HIDSlowKeysDelay": @0, @"HIDStickyKeysOn": @0,
+			@"HIDStickyKeysDisabled": @0, @"HIDStickyKeysShiftToggles": @0, @"HIDMouseKeysOptionToggles": @0,
+			@"HIDFKeyMode": @0, @"HIDScrollZoomModifierMask": @0, @"HIDUseLinearScalingMouseAcceleration": @0,
+			@"HIDKeyboardModifierMappingPairs": @[], @"HIDDefaultParameters": @YES, @"UserPreferences": @YES,
+			@"EjectDelay": @0, @"Clicking": @0, @"Dragging": @0, @"DragLock": @0, @"version": @1,
+		},
+		@"HIDIdleTime": @9507369333ll,
+		@"HIDPowerOnDelayNS": @500000000ll,
+		@"HIDServiceSupport": @YES,
+		@"HIDServiceGlobalModifiersUsage": @1,
+		@"CursorState": @{},
+		@"VendorID": @1452, @"PrimaryUsage": @23, @"PrimaryUsagePage": @65280,
+		@"IOProviderClass": @"IOResources", @"IOResourceMatch": @"IOBSD", @"IOMatchCategory": @"IOHID",
 		@"IOClass": @"IOHIDSystem",
 	});
 	hidSystem->memorySize = (sizeof(EvOffsets) + sizeof(EvGlobals) + 0x3fff) & ~(size_t) 0x3fff;
