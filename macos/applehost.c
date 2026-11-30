@@ -542,7 +542,6 @@ static long user_client_trap(long* a)
 	uint32_t message[1200];
 	memset(message, 0, 160);
 	message[0] = 0x1513;
-	message[1] = 140;
 	message[2] = connection;
 	message[3] = reply_port;
 	message[5] = 2865; // io_connect_method
@@ -552,10 +551,19 @@ static long user_client_trap(long* a)
 	uint64_t scalars[7] = { (uint64_t) a[2], (uint64_t) a[3], (uint64_t) a[4], (uint64_t) a[5], (uint64_t) a[6], (uint64_t) a[7],
 		(uint64_t) linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */) };
 	memcpy(&message[10], scalars, sizeof(scalars));
-	// (no bytes in, none out of line; room for 4096 bytes and 16 scalars out)
-	message[29] = 4096;
-	message[30] = 16;
-	long send[9] = { (long) message, 3, 140, sizeof(message), reply_port, 0, 0, 0, 0 };
+	// (the bytes in: for trap 0 of the GPU's connection, command buffers submitted, what its third argument points
+	// to, as long as the second says; none otherwise. Nothing out of line; room for 4096 bytes and 16 scalars out.)
+	uint32_t bytes = index == 0 && a[4] && (uint64_t) a[3] > 0 && (uint64_t) a[3] <= 2048 ? (uint32_t) a[3] : 0;
+	uint32_t padded = (bytes + 3) & ~3u;
+	message[24] = bytes;
+	if (bytes)
+		memcpy(&message[25], (const void*) a[4], bytes);
+	uint32_t* rest = &message[25 + padded / 4];
+	memset(rest, 0, 40);
+	rest[4] = 4096;
+	rest[5] = 16;
+	message[1] = 140 + padded;
+	long send[9] = { (long) message, 3, 140 + padded, sizeof(message), reply_port, 0, 0, 0, 0 };
 	long r = mach(MACH_TRAP_mach_msg_overwrite, send);
 	long result = 0xe00002bc; // kIOReturnError
 	if (r == 0 && message[5] == 2965)

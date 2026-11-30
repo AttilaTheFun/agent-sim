@@ -465,6 +465,7 @@ public:
 // returns, and its bytes are records (argument index, length, then the bytes, padded to 8) to copy to where that
 // argument points:
 //   257  three addresses in the second shared region     260  a command queue is ready
+//   0    command buffers are submitted                   258  the ring of dirty resources is full
 // The rest (submitting commands, shaders) is taken and answered with zeroes for now.
 class ParavirtGPUClient : public AppleUserClient
 {
@@ -631,6 +632,35 @@ public:
 			arguments->structureOutputSize = used;
 			break;
 		}
+		case 28:
+			// a command queue's notifications go to a notification queue
+			if (arguments->scalarInputCount >= 2)
+				m_queueNotifications[(uint32_t) in[0]] = (uint32_t) in[1];
+			break;
+		case kTrapBase + 0:
+		{
+			// Command buffers are submitted to a queue (its number, the length of what the third argument points to,
+			// which applehost sends along as the call's bytes: at +0x10 and +0x18 the two words the program wants
+			// back, the first when the commands are scheduled, the second when they are done). Nothing is drawn
+			// yet: both notifications go out at once, with the time.
+			arguments->structureOutputSize = 0;
+			consumeDirtyRing();
+			const uint8_t* submitted = (const uint8_t*) arguments->structureInput;
+			if (submitted && arguments->structureInputSize >= 0x20)
+			{
+				uint64_t now = mach_absolute_time();
+				uint64_t scheduled[5] = { *(const uint64_t*) (submitted + 0x10), now, now, 0, 0 };
+				uint64_t completed[5] = { *(const uint64_t*) (submitted + 0x18), now, now, 0, 0 };
+				uint32_t queue = m_queueNotifications[(uint32_t) in[0]];
+				notify(queue, scheduled, sizeof(scheduled));
+				notify(queue, completed, sizeof(completed));
+			}
+			break;
+		}
+		case kTrapBase + 258:
+			arguments->structureOutputSize = 0;
+			consumeDirtyRing();
+			break;
 		default:
 			if (selector >= kTrapBase)
 				arguments->structureOutputSize = 0;
@@ -659,6 +689,71 @@ private:
 		return ++last;
 	}
 
+	// The ring of dirty resources (what the program changed in a resource's memory, for the host to take over; the
+	// memory is the same here): everything in it is taken as read. Where it is read from is the first word of the
+	// piece at 0xc000 of the second region, where the program writes the first word of the piece at 0x18000.
+	void consumeDirtyRing()
+	{
+		auto found = m_memory.find(kMemorySecondRegion);
+		if (found == m_memory.end())
+			return;
+		uint32_t written = __atomic_load_n((uint32_t*) (found->second.bytes + 0x18000), __ATOMIC_ACQUIRE);
+		__atomic_store_n((uint32_t*) (found->second.bytes + 0xc000), written, __ATOMIC_RELEASE);
+	}
+
+	// An entry for a notification queue (an IODataQueue: its size, where it is read from, where it is written to,
+	// then entries of a length and that many bytes), and a message to its port when it was empty
+	void notify(uint32_t number, const void* data, uint32_t size)
+	{
+		auto found = m_memory.find(kMemoryNotificationQueues + number);
+		if (found == m_memory.end())
+			return;
+		uint32_t* header = (uint32_t*) found->second.bytes;
+		uint8_t* entries = found->second.bytes + 12;
+		uint32_t queueSize = header[0], head = __atomic_load_n(&header[1], __ATOMIC_ACQUIRE), tail = header[2];
+		uint32_t entrySize = size + 4, newTail;
+		if (tail >= head)
+		{
+			if (tail + entrySize <= queueSize)
+			{
+				memcpy(entries + tail, &size, 4);
+				memcpy(entries + tail + 4, data, size);
+				newTail = tail + entrySize;
+			}
+			else if (head > entrySize)
+			{
+				// (around the end: the length is left where the entry would have been, the entry goes to the start)
+				if (queueSize - tail >= 4)
+					memcpy(entries + tail, &size, 4);
+				memcpy(entries, &size, 4);
+				memcpy(entries + 4, data, size);
+				newTail = entrySize;
+			}
+			else
+				return;
+		}
+		else if (head - tail > entrySize)
+		{
+			memcpy(entries + tail, &size, 4);
+			memcpy(entries + tail + 4, data, size);
+			newTail = tail + entrySize;
+		}
+		else
+			return;
+		__atomic_store_n(&header[2], newTail, __ATOMIC_RELEASE);
+		auto port = m_notificationPorts.find(number);
+		if (tail == head && port != m_notificationPorts.end())
+		{
+			mach_msg_header_t message = {};
+			message.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+			message.msgh_size = sizeof(message);
+			message.msgh_remote_port = port->second;
+			kern_return_t sent = mach_msg(&message, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(message), 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+			if (getenv("IOKITD_TRACE") && sent != KERN_SUCCESS)
+				fprintf(stderr, "iokitd: notification queue %u: its port did not take the message: 0x%x\n", number, sent);
+		}
+	}
+
 	// A resource's slot: the first 255 are in the second region (0xc0 bytes each; what follows there, from 0xc000,
 	// is what trap 257 names), further ones in blocks of their own
 	uint64_t resourceSlot(uint32_t number)
@@ -678,6 +773,7 @@ private:
 
 	std::map<uint32_t, SharedMemory> m_memory;
 	std::map<uint64_t, mach_port_t> m_notificationPorts;
+	std::map<uint32_t, uint32_t> m_queueNotifications;
 	uint32_t m_commandQueues = 0, m_notificationQueues = 0, m_resources = 0, m_sharedMemories = 0;
 	uint64_t m_resourceCursor = 0x114000;
 };
