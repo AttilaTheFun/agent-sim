@@ -16,7 +16,8 @@ INIT=$ROOT/private/tmp/init-$$.sh
 	echo 'echo "INIT-DONE $?"'
 } > "$INIT"
 chmod 755 "$INIT"
-DARLING_LOWER_PATH=$ROOT DSERVER_INIT_LOG=$OUT.log DSERVER_INIT=/private/tmp/init-$$.sh APPLEHOST_VERBOSE=${APPLEHOST_VERBOSE:-} timeout "$WAIT" darling shell true > "$OUT.launcher" 2>&1 &
+# (APPLEHOST_VERBOSE=1: every system call of every Apple process, into the first process's output)
+env ${APPLEHOST_VERBOSE:+APPLEHOST_VERBOSE=1} DARLING_LOWER_PATH=$ROOT DSERVER_INIT_LOG=$OUT.log DSERVER_INIT=/private/tmp/init-$$.sh timeout "$WAIT" darling shell true > "$OUT.launcher" 2>&1 &
 for i in $(seq "$WAIT"); do
 	grep -q INIT-DONE "$OUT" 2>/dev/null && break
 	sleep 1
