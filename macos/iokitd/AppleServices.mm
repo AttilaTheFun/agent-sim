@@ -828,6 +828,9 @@ public:
 					taken = host()->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 					if (taken)
 						m_hostTextures[reference] = true;
+					auto owner = m_buffers.find(*(const uint32_t*) (asked + 20));
+					if (owner != m_buffers.end())
+						m_bufferTextures[reference] = { owner->second, *(const uint64_t*) (asked + 24), *(const uint64_t*) (asked + 32) * d.height };
 					if (getenv("IOKITD_TRACE"))
 						fprintf(stderr, "iokitd: GPU texture %u over buffer %u (%llu by %llu, format %u, at %llu, %llu bytes a row) at the host: %s\n", reference,
 							*(const uint32_t*) (asked + 20), (unsigned long long) d.width, (unsigned long long) d.height, d.pixelFormat,
@@ -1509,7 +1512,19 @@ private:
 						auto named = m_textures.find(reference);
 						auto memory = named == m_textures.end() ? m_memory.end() : m_memory.find(kMemoryResources + named->second);
 						size_t set = 0, of = 0;
-						if (memory != m_memory.end())
+						auto over = m_bufferTextures.find(reference);
+						if (memory == m_memory.end() && over != m_bufferTextures.end())
+						{
+							// (a texture over a buffer: its part of the buffer, every byte)
+							auto buffer = m_memory.find(kMemoryResources + over->second.resource);
+							if (buffer != m_memory.end() && over->second.offset + over->second.length <= buffer->second.size)
+							{
+								of = over->second.length * 64;
+								for (size_t k = 0; k < over->second.length; k++)
+									set += buffer->second.bytes[over->second.offset + k] != 0;
+							}
+						}
+						else if (memory != m_memory.end())
 						{
 							of = memory->second.size;
 							for (size_t k = 0; k < of; k += 64)
@@ -1755,6 +1770,8 @@ private:
 	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
 	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
 	std::map<uint32_t, Upload> m_hostUploads;
+	struct BufferTexture { uint32_t resource; uint64_t offset, length; };
+	std::map<uint32_t, BufferTexture> m_bufferTextures; // (for the trace: where a texture over a buffer has its bytes)
 	std::map<uint32_t, bool> m_hostSamplers;
 	uint64_t m_lastBuffer[2][32] = {}; // (the buffer last bound to each vertex and fragment slot, as the host's)
 	uint32_t m_commandQueues = 0, m_notificationQueues = 0, m_resources = 0, m_sharedMemories = 0;
