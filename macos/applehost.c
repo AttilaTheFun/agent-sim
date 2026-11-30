@@ -150,6 +150,7 @@ static void audit_tell(void);
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 static uint32_t big32(const uint8_t* p);
+static void program_uuid(int pid, uint8_t* uuid);
 extern unsigned char* CC_SHA1(const void* data, uint32_t length, unsigned char* digest);
 extern unsigned char* CC_SHA256(const void* data, uint32_t length, unsigned char* digest);
 
@@ -1868,11 +1869,17 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 					u[0] = b[3]; // pbi_pid
 					u[1] = b[4]; // pbi_ppid
 				}
+				program_uuid((int) args[1], (uint8_t*) (args[4] + 136));
 				ret = 192;
 			}
 		}
 		else
+		{
 			ret = bsd(nr, args);
+			// PROC_PIDUNIQIDENTIFIERINFO: the UUID is that of the program's arm64e part, the one that runs
+			if (args[0] == 2 && args[2] == 17 && ret >= 16 && args[4])
+				program_uuid((int) args[1], (uint8_t*) args[4]);
+		}
 		break;
 	case SYS___mac_syscall:
 		// AMFI's answer to dyld: what this process may do with DYLD_ variables and the like. Everything: there is
@@ -2721,6 +2728,51 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 	}
 	close(fd);
 	return found;
+}
+
+// The UUID of a process's program: of the arm64e part of its file, which is the one that runs here. (Apple's
+// programs carry a second part for newer processors, arm64e.x1; the emulation answered that one's, logd filed the
+// program's log strings under it, and `log show` then put together messages out of the wrong strings.) Left as it
+// is when the file cannot be read.
+static void program_uuid(int pid, uint8_t* uuid)
+{
+	char path[1024];
+	if (!program_of(pid ? pid : (int) getpid(), path, sizeof(path)))
+		return;
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return;
+	uint64_t base = 0;
+	uint8_t head[1024];
+	if (pread(fd, head, sizeof(head), 0) >= 32 && big32(head) == 0xcafebabe)
+	{
+		uint32_t count = big32(head + 4);
+		for (uint32_t i = 0; i < count && 8 + 20 * (i + 1) <= sizeof(head); i++)
+		{
+			const uint8_t* arch = head + 8 + 20 * i;
+			if (big32(arch) == 0x0100000c && (big32(arch + 4) & 0xffffff) == 2)
+				base = big32(arch + 8);
+		}
+	}
+	struct mach_header_64 mh;
+	static uint8_t commands[0x8000];
+	static char held;
+	while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
+		;
+	if (pread(fd, &mh, sizeof(mh), base) == sizeof(mh) && mh.magic == MH_MAGIC_64 && mh.sizeofcmds <= sizeof(commands)
+		&& pread(fd, commands, mh.sizeofcmds, base + sizeof(mh)) == (ssize_t) mh.sizeofcmds)
+	{
+		const struct load_command* lc = (const struct load_command*) commands;
+		for (uint32_t i = 0; i < mh.ncmds && (const uint8_t*) lc + 24 <= commands + mh.sizeofcmds; i++,
+			lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
+			if (lc->cmd == LC_UUID)
+			{
+				memcpy(uuid, (const uint8_t*) lc + 8, 16);
+				break;
+			}
+	}
+	__atomic_clear(&held, __ATOMIC_RELEASE);
+	close(fd);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
