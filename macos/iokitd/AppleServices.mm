@@ -656,6 +656,16 @@ public:
 			arguments->structureOutputSize = used;
 			break;
 		}
+		case 256:
+			// A texture with no memory of the program's (the host's own to keep): its reference, then the
+			// operation that makes it (0x34: its size, the reference, the packed description)
+			if (arguments->structureInput && arguments->structureInputSize >= 0x10 + 39)
+			{
+				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
+				if (*(const uint32_t*) (asked + 4) == 0x34)
+					hostPrivateTexture(*(const uint32_t*) (asked + 12), asked + 0x10);
+			}
+			break;
 		case 260:
 			// A shader function: where its code is (a metallib, in the buffer that is the resource of the second word,
 			// from the offset and of the length that follow), then the operation that makes it (0xf, with the
@@ -787,10 +797,9 @@ private:
 		return true;
 	}
 
-	void hostTexture(uint32_t reference, uint32_t number, const uint8_t* packed, uint64_t bytes)
+	// The plugin's packed description of a texture, as the host's
+	static vkmtl::TextureDescription described(const uint8_t* packed)
 	{
-		if (!hostBuffer(number))
-			return;
 		vkmtl::TextureDescription d = {};
 		d.textureType = packed[0] & 0xf;
 		d.pixelFormat = *(const uint16_t*) (packed + 1);
@@ -802,15 +811,73 @@ private:
 		d.sampleCount = *(const uint16_t*) (packed + 0x15);
 		d.arrayLength = *(const uint16_t*) (packed + 0x17);
 		d.swizzle = *(const uint32_t*) (packed + 0x23);
-		vkmtl::Writer made;
-		made.u64(m_hostBase | kHostTexture | reference).u64(m_hostBase | kHostBuffer | number).put(&d, sizeof(d));
-		made.u64(0).u64(d.height ? bytes / d.height : 0).u32(0).u32(0);
+		return d;
+	}
+
+	void hostTexture(uint32_t reference, uint32_t number, const uint8_t* packed, uint64_t bytes)
+	{
+		if (!hostBuffer(number))
+			return;
+		vkmtl::TextureDescription d = described(packed);
 		std::vector<uint8_t> answer;
-		bool taken = host()->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+		bool taken = false;
+		if (d.textureType == 2)
+		{
+			vkmtl::Writer made;
+			made.u64(m_hostBase | kHostTexture | reference).u64(m_hostBase | kHostBuffer | number).put(&d, sizeof(d));
+			made.u64(0).u64(d.height ? bytes / d.height : 0).u32(0).u32(0);
+			taken = host()->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+		}
+		if (!taken)
+		{
+			// (not a texture the host can keep over the program's memory, a 3D one for instance: one of its own,
+			// which is given the memory's bytes before each command buffer that draws from it)
+			vkmtl::Writer made;
+			made.u64(m_hostBase | kHostTexture | reference).put(&d, sizeof(d));
+			taken = host()->call(vkmtl::kTextureNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+			if (taken)
+				m_hostUploads[reference] = { number, d.width, d.height, d.depth, bytes };
+		}
 		if (taken)
 			m_hostTextures[reference] = true;
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u at the host: %s\n", reference, taken ? "made" : "refused");
+	}
+
+	void hostPrivateTexture(uint32_t reference, const uint8_t* packed)
+	{
+		MetalHost* to = host();
+		if (!to)
+			return;
+		vkmtl::TextureDescription d = described(packed);
+		vkmtl::Writer made;
+		made.u64(m_hostBase | kHostTexture | reference).put(&d, sizeof(d));
+		std::vector<uint8_t> answer;
+		bool taken = to->call(vkmtl::kTextureNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+		if (taken)
+			m_hostTextures[reference] = true;
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU texture %u, the host's own (type %u, format %u, usage 0x%llx, %llu by %llu) at the host: %s\n", reference, d.textureType,
+				d.pixelFormat, (unsigned long long) d.usage, (unsigned long long) d.width, (unsigned long long) d.height, taken ? "made" : "refused");
+	}
+
+	// (a texture the host holds a copy of: the program's bytes for it, as they are now)
+	void hostUpload(uint32_t reference)
+	{
+		auto upload = m_hostUploads.find(reference);
+		if (upload == m_hostUploads.end())
+			return;
+		auto memory = m_memory.find(kMemoryResources + upload->second.resource);
+		if (memory == m_memory.end())
+			return;
+		const Upload& u = upload->second;
+		uint64_t length = u.bytes < memory->second.size ? u.bytes : memory->second.size;
+		uint64_t region[6] = { 0, 0, 0, u.width, u.height, u.depth ? u.depth : 1 };
+		uint64_t perImage = region[5] ? length / region[5] : length, perRow = u.height ? perImage / u.height : perImage;
+		vkmtl::Writer replace;
+		replace.u64(m_hostBase | kHostTexture | reference).put(region, sizeof(region)).u32(0).u32(0).u64(perRow).u64(perImage).u64(length);
+		replace.put(memory->second.bytes, length);
+		host()->send(vkmtl::kTextureReplace, replace.bytes);
 	}
 
 	enum : uint64_t { kHostLibrary = 5ull << 32, kHostFunction = 6ull << 32, kHostPipeline = 7ull << 32 };
@@ -1005,17 +1072,7 @@ private:
 			}
 			m_hostSurfaces[surfaceID] = true;
 		}
-		vkmtl::TextureDescription d = {};
-		d.textureType = packed[0] & 0xf;
-		d.pixelFormat = *(const uint16_t*) (packed + 1);
-		d.usage = *(const uint32_t*) (packed + 3);
-		d.width = *(const uint32_t*) (packed + 7);
-		d.height = *(const uint32_t*) (packed + 0xb);
-		d.depth = *(const uint32_t*) (packed + 0xf);
-		d.mipmapLevelCount = *(const uint16_t*) (packed + 0x13);
-		d.sampleCount = *(const uint16_t*) (packed + 0x15);
-		d.arrayLength = *(const uint16_t*) (packed + 0x17);
-		d.swizzle = *(const uint32_t*) (packed + 0x23);
+		vkmtl::TextureDescription d = described(packed);
 		vkmtl::Writer made;
 		made.u64(m_hostBase | kHostTexture | reference).u64(m_hostBase | kHostSurface | surfaceID).put(&d, sizeof(d));
 		made.u64(0).u64(surface->bytesPerRow).u32(1).u32(0);
@@ -1150,6 +1207,7 @@ private:
 					uint32_t reference = *(const uint32_t*) (a + 8 + 4 * i);
 					struct { uint64_t texture; uint32_t stage, index; } bind = { reference && m_hostTextures.count(reference) ? m_hostBase | kHostTexture | reference : 0,
 						command == 0x72, first + i };
+					hostUpload(reference);
 					if (getenv("IOKITD_TRACE") && reference)
 					{
 						// (how much of the texture's memory is not zero: whether there is anything to draw from)
@@ -1378,6 +1436,8 @@ private:
 	uint64_t m_hostBase = 0, m_hostCommandBuffers = 0;
 	std::map<uint32_t, bool> m_hostBuffers, m_hostTextures, m_hostFunctions, m_hostPipelines, m_hostSurfaces;
 	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
+	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes; };
+	std::map<uint32_t, Upload> m_hostUploads;
 	uint32_t m_commandQueues = 0, m_notificationQueues = 0, m_resources = 0, m_sharedMemories = 0;
 	uint64_t m_resourceCursor = 0x114000;
 };
