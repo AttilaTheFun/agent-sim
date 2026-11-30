@@ -18,7 +18,7 @@ command -v ipsw > /dev/null || {
 	mkdir -p ipswd && tar xzf ipsw.tgz -C ipswd && install -m755 ipswd/ipsw /usr/local/bin/ipsw
 }
 command -v apfs-fuse > /dev/null || {
-	apt-get install -y -q libfuse3-dev libbz2-dev zlib1g-dev libattr1-dev fuse3 > /dev/null
+	apt-get update -q > /dev/null && apt-get install -y -q libfuse3-dev libbz2-dev zlib1g-dev libattr1-dev fuse3 > /dev/null
 	[ -d apfs-fuse ] || git clone -q --recursive https://github.com/sgan81/apfs-fuse.git
 	(mkdir -p apfs-fuse/build && cd apfs-fuse/build && cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ > /dev/null && ninja > /dev/null && install -m755 apfs-fuse /usr/local/bin/)
 }
