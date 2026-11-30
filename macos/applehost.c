@@ -1424,6 +1424,13 @@ static void fault(int sig, void* info, void* uc)
 	if (apple)
 		set_tp(t->native_tp);
 	report_fault(sig, uc, apple);
+	if (verbose && !apple)
+	{
+		extern void* sys_thread_get_tsd_base(void) __attribute__((weak));
+		LOG("applehost:   this thread: Linux %ld, %s; kernel TSD 0x%llx, Apple TSD 0x%llx, workqueue self 0x%llx, TSD base now 0x%llx, offsets 0x%llx (Darling) 0x%llx (Apple)\n",
+			linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), t ? "known" : "not known", t ? (uint64_t) t->kernel_tsd : 0, t ? t->apple_tsd : 0,
+			t ? t->wq_self : 0, sys_thread_get_tsd_base ? (uint64_t) sys_thread_get_tsd_base() : 0, darling_tsd_offset, apple_tsd_offset);
+	}
 	// Darling's handler next: the instruction faults again once this one is no longer in the way
 	linux_syscall(sig, (long) &previous_fault[sig], 0, 8, 0, 0, LINUX_NR_rt_sigaction);
 	if (apple)
