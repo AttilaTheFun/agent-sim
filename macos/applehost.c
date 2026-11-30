@@ -995,6 +995,7 @@ struct jump applehost_adopt_wqthread(uint64_t self, uint64_t* arguments)
 		const struct kevent_qos* events = (const struct kevent_qos*) arguments[3];
 		int count = (int) arguments[5];
 		for (int i = 0; i < count && i < 8; i++)
+		{
 			LOG("applehost:   event: ident 0x%llx filter %d flags 0x%x fflags 0x%x data %lld ext 0x%llx %lld\n", events[i].ident, events[i].filter,
 				events[i].flags, events[i].fflags, events[i].data, events[i].ext[0], events[i].ext[1]);
 			if (events[i].filter == -8 && events[i].ext[0] && events[i].ext[1] >= 24 && events[i].fflags == 0)
@@ -1006,6 +1007,7 @@ struct jump applehost_adopt_wqthread(uint64_t self, uint64_t* arguments)
 				LOG("applehost:   message %u, %u bytes; trailer %x %x %x; %x %x; %x %x %x %x %x %x %x %x\n", m[5], m[1], trailer[0], trailer[1], trailer[2],
 					trailer[3], trailer[4], trailer[5], trailer[6], trailer[7], trailer[8], trailer[9], trailer[10], trailer[11], trailer[12]);
 			}
+		}
 	}
 	if (t->port)
 		arguments[1] = t->port;
