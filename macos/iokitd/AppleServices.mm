@@ -115,15 +115,53 @@ public:
 	size_t memorySize = 0;
 	void (*initMemory)(void*, size_t) = nullptr;
 
+	// a connection of the service's own kind (the display's), where taking every call is not enough
+	IOUserClient* (*makeClient)(uint32_t type) = nullptr;
+
 	IOReturn newUserClient(uint32_t type, IOUserClient** client) override
 	{
-		*client = new AppleUserClient(m_name.c_str(), type, memorySize, initMemory);
+		*client = makeClient ? makeClient(type) : new AppleUserClient(m_name.c_str(), type, memorySize, initMemory);
 		return kIOReturnSuccess;
 	}
 
 private:
 	std::string m_name;
 	NSDictionary* m_properties;
+};
+
+// WindowServer's connection to the display (IOMobileFramebuffer's user client). Selectors as WindowServer uses them
+// on a virtual Mac; the ones answered here: 8 the display's size, 4 a swap begins (its ID comes back), 5 a swap is
+// submitted (a 1760-byte record naming the surfaces of its layers). The rest is taken and answered with zeroes.
+// A submitted swap's record is kept in /tmp (iomfb-swap-<n>.bin) until the surfaces themselves are read from it.
+class ParavirtDisplayClient : public AppleUserClient
+{
+public:
+	ParavirtDisplayClient(uint32_t type) : AppleUserClient("AppleParavirtDisplay", type, 0, nullptr) {}
+
+	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments* arguments) override
+	{
+		IOReturn result = AppleUserClient::externalMethod(selector, arguments);
+		static uint32_t swaps;
+		if (selector == 8 && arguments->scalarOutputCount >= 2)
+		{
+			arguments->scalarOutput[0] = 1920;
+			arguments->scalarOutput[1] = 1200;
+		}
+		else if (selector == 4 && arguments->scalarOutputCount >= 1)
+			arguments->scalarOutput[0] = ++swaps;
+		else if (selector == 5 && arguments->structureInput && arguments->structureInputSize && swaps <= 16)
+		{
+			char path[64];
+			snprintf(path, sizeof(path), "/Volumes/SystemRoot/tmp/iomfb-swap-%u.bin", swaps);
+			int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+			if (fd >= 0)
+			{
+				write(fd, arguments->structureInput, arguments->structureInputSize);
+				close(fd);
+			}
+		}
+		return result;
+	}
 };
 
 // IOHIDSystem's shared memory, as IOHIDSystem::initShmem leaves it: the offsets, then the globals with an empty
@@ -323,6 +361,7 @@ void registerAppleServices(ServiceRegistry* registry)
 		@"IOMFB Debug Info": @{},
 	});
 	display->superclass = "IOMobileFramebuffer";
+	display->makeClient = [](uint32_t type) -> IOUserClient* { return new ParavirtDisplayClient(type); };
 	registry->registerService(display);
 	display->registerInPlane(kIOServicePlane, "AppleParavirtDisplay", gpu);
 

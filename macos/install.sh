@@ -459,6 +459,32 @@ if "IOKITD_TRACE" not in s:
 
 	return matching;""", 1)
     open(p, "w").write(s)
+# ... and every method called on a connection (IOConnectCallMethod), whatever the service
+p = d + "/src/IOUserClientApple.mm"
+s = open(p).read()
+if "IOKITD_TRACE" not in s:
+    old = """	return connect_method(connection, MACH_PORT_NULL, NULL, 0, selector,
+	    scalar_input, scalar_inputCnt, inband_input, inband_inputCnt, ool_input, ool_input_size,
+	    inband_output, inband_outputCnt, scalar_output, scalar_outputCnt, ool_output, ool_output_size);
+}
+"""
+    assert old in s
+    s = s.replace(old, """	mach_msg_type_number_t asked_scalars = scalar_outputCnt ? *scalar_outputCnt : 0, asked_bytes = inband_outputCnt ? *inband_outputCnt : 0;
+	kern_return_t traced = connect_method(connection, MACH_PORT_NULL, NULL, 0, selector,
+	    scalar_input, scalar_inputCnt, inband_input, inband_inputCnt, ool_input, ool_input_size,
+	    inband_output, inband_outputCnt, scalar_output, scalar_outputCnt, ool_output, ool_output_size);
+	if (getenv("IOKITD_TRACE"))
+	{
+		IOObject* object = IOObject::lookup(connection);
+		fprintf(stderr, "iokitd: call %s %u: in %u scalars (0x%llx 0x%llx), %u bytes, %llu out of line; out %u scalars, %u bytes; = 0x%x\\n",
+			object ? object->className() : "?", selector, scalar_inputCnt, scalar_inputCnt > 0 ? (unsigned long long) scalar_input[0] : 0,
+			scalar_inputCnt > 1 ? (unsigned long long) scalar_input[1] : 0, inband_inputCnt, (unsigned long long) ool_input_size,
+			asked_scalars, asked_bytes, traced);
+	}
+	return traced;
+}
+""", 1)
+    open(p, "w").write(s)
 p = d + "/src/IOService.mm"
 s = open(p).read()
 if "IOKITD_TRACE" not in s:
