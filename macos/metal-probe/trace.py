@@ -121,6 +121,15 @@ def pgtrace(debugger, command, result, internal_dict):
             n = u32(process, out_count_p)
             size = u64(process, out_size_p)
             line += "; %d scalars out [%s]; %d bytes out [%s]" % (n, " ".join("0x%x" % u64(process, outputs + 8 * i) for i in range(min(n, 16))), size, hexs(process, out_struct, size))
+            for i in range(min(n, 16)):
+                w = u64(process, outputs + 8 * i)
+                if w > 0x100000000 and w < 0x800000000000 and (w & 0xfff) == 0 and w not in REGIONS:
+                    info = lldb.SBMemoryRegionInfo()
+                    extent = ""
+                    if process.GetMemoryRegionInfo(w, info).Success():
+                        extent = " in 0x%x-0x%x %s%s" % (info.GetRegionBase(), info.GetRegionEnd(),
+                            "r" if info.IsReadable() else "-", "w" if info.IsWritable() else "-")
+                    REGIONS[w] = (0x4000, "selector %d scalar %d%s" % (x[1] & 0xffffffff, i, extent))
             # shared memory the kernel side maps into the program: an address and a size among the first words out
             if size >= 16 and size <= 128 and out_struct:
                 words = [u64(process, out_struct + 8 * i) for i in range(size // 8)]
@@ -131,13 +140,26 @@ def pgtrace(debugger, command, result, internal_dict):
                             if 0x4000 <= (other & 0xffffffff) <= 0x4000000 and (other & 0xfff) == 0:
                                 length = other & 0xffffffff
                                 break
-                        REGIONS[w] = (length, "selector %d word %d" % (x[1] & 0xffffffff, i))
+                        info = lldb.SBMemoryRegionInfo()
+                        extent = ""
+                        if process.GetMemoryRegionInfo(w, info).Success():
+                            extent = " in 0x%x-0x%x %s%s" % (info.GetRegionBase(), info.GetRegionEnd(),
+                                "r" if info.IsReadable() else "-", "w" if info.IsWritable() else "-")
+                        REGIONS[w] = (length, "selector %d word %d%s" % (x[1] & 0xffffffff, i, extent))
         elif after and after[0] == "open":
             line += "; connection 0x%x" % u32(process, after[1])
         elif after and after[0] == "trap":
             for v in after[1]:
                 if v > 0x100000000 and v < 0x800000000000:
                     line += "\n   after, at 0x%x [%s]" % (v, hexs(process, v, 256))
+                    # what a trap wrote may be an address itself (trap 257's three): that memory too, from here on
+                    p = u64(process, v)
+                    if (x[1] & 0xffffffff) == 257 and p > 0x100000000 and p < 0x800000000000:
+                        REGIONS[p] = (0x800, "trap 257 names")
+                        info = lldb.SBMemoryRegionInfo()
+                        if process.GetMemoryRegionInfo(p, info).Success():
+                            line += "\n   0x%x is in 0x%x-0x%x %s%s" % (p, info.GetRegionBase(), info.GetRegionEnd(),
+                                "r" if info.IsReadable() else "-", "w" if info.IsWritable() else "-")
             log.write(line + "\n")
             dump_regions(process, log)
             line = "   (regions after)"
