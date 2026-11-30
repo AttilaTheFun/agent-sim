@@ -48,7 +48,7 @@ extern uint64_t mach_continuous_time(void);
 #define LINUX_NR_prctl 167
 #define LINUX_NR_gettid 178
 #define LINUX_NR_fcntl 25
-#define LINUX_F_DUPFD_CLOEXEC 1030
+#define LOG_FD 200
 #define LINUX_SIGSYS 31
 #define LINUX_SA_SIGINFO 4
 #define LINUX_PR_SET_NO_NEW_PRIVS 38
@@ -971,9 +971,11 @@ void darling_apple_host(const struct mach_header_64* program, const char** argv)
 			verbose = true;
 	if (verbose)
 	{
-		long fd = linux_syscall(2, LINUX_F_DUPFD_CLOEXEC, 200, 0, 0, 0, LINUX_NR_fcntl);
-		if (fd >= 0)
-			log_fd = (int) fd;
+		// descriptor 200, kept across exec: the log of the process that started this one, if it had one
+		if (linux_syscall(LOG_FD, 1 /* F_GETFD */, 0, 0, 0, 0, LINUX_NR_fcntl) >= 0)
+			log_fd = LOG_FD;
+		else if (linux_syscall(2, 0 /* F_DUPFD */, LOG_FD, 0, 0, 0, LINUX_NR_fcntl) == LOG_FD)
+			log_fd = LOG_FD;
 	}
 	if (verbose)
 		LOG("applehost: %s: cpu type 0x%x subtype 0x%x\n", argv[0], program->cputype, program->cpusubtype);
