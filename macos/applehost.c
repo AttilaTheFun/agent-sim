@@ -20,6 +20,7 @@
 //
 // The thread register: Apple's code reads its thread's TSD base from TPIDRRO_EL0, which Linux leaves zero. dscbake
 // (and patch_code here, for images outside the cache) turned those reads into reads of TPIDR_EL0.
+#include <dirent.h>
 #include <fcntl.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
@@ -142,6 +143,10 @@ struct thread_entry
 
 static void patch_image_text(const struct mach_header_64* mh, uint64_t slide);
 static bool program_of(int pid, char* path, size_t room);
+static uint8_t audit_mine[48];
+static void audit_resolve(void);
+static void audit_store(bool session_too);
+static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 
 // The emulation reads the calling thread's QoS from "its TSD" (when a workqueue thread parks), which is Apple's
@@ -1576,13 +1581,61 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		ret = bsd(nr, args);
 		break;
-	case 357: // getaudit_addr
-		// The audit session of the process. The emulation has none (session 0), and LaunchServices stops a program
-		// whose session is 0 (WindowServer, as it makes the console session). One session for everything here,
-		// numbered as launchd's first on a Mac; loginwindow making a user's own is still to come.
+	case 357: // getaudit_addr(info, length)
+		// The audit session of the process (the emulation has none; see audit sessions below)
+		if (args[0] && (uint64_t) args[1] >= sizeof(audit_mine))
+		{
+			audit_resolve();
+			memcpy((void*) args[0], audit_mine, sizeof(audit_mine));
+			ret = 0;
+		}
+		else
+			ret = -22; // EINVAL
+		break;
+	case 358: // setaudit_addr(info, length)
+		if (args[0] && (uint64_t) args[1] >= sizeof(audit_mine))
+		{
+			audit_resolve();
+			memcpy(audit_mine, (const void*) args[0], sizeof(audit_mine));
+			int32_t session;
+			memcpy(&session, audit_mine + 36, 4);
+			if (session == -1) // AU_ASSIGN_ASID: a new session, this process its first
+			{
+				session = 100000 + (int32_t) getpid();
+				memcpy(audit_mine + 36, &session, 4);
+			}
+			audit_store(true);
+			ret = 0;
+		}
+		else
+			ret = -22;
+		break;
+	case 351: // auditon(command, data, length)
+		if (args[0] == 32 /* A_GETSINFO_ADDR: a session's information, by its ID */ && args[1] && (uint64_t) args[2] >= sizeof(audit_mine))
+		{
+			int32_t session;
+			memcpy(&session, (const char*) args[1] + 36, 4);
+			char name[32];
+			snprintf(name, sizeof(name), "s%d", session);
+			uint8_t info[48];
+			audit_resolve();
+			if (audit_read(name, info))
+				memcpy((void*) args[1], info, sizeof(info));
+			else if (session == 100000)
+			{
+				uint8_t first[48] = { 0xff, 0xff, 0xff, 0xff };
+				memcpy(first + 36, &session, 4);
+				memcpy((void*) args[1], first, sizeof(first));
+			}
+			else
+			{
+				ret = -3; // ESRCH: no such session
+				break;
+			}
+			ret = 0;
+			break;
+		}
 		ret = bsd(nr, args);
-		if (ret == 0 && args[0] && args[1] >= 48 && *(int32_t*) (args[0] + 36) == 0)
-			*(int32_t*) (args[0] + 36) = 100000;
 		break;
 	case 454: // system_override
 		ret = 0; // launchd, as shutdown begins: system-wide I/O throttling and the like set aside; there is none
@@ -2309,6 +2362,115 @@ static void patch_image_text(const struct mach_header_64* mh, uint64_t slide)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Audit sessions. XNU keeps each process's (struct auditinfo_addr: the audit user, a mask, the terminal, the
+// session's ID at +36, flags at +40); a child has its parent's, and a process makes a new one with setaudit_addr
+// and AU_ASSIGN_ASID (loginwindow, for the session at its screen). LaunchServices keeps its sessions by that ID and
+// stops when two are the same; with no session at all (ID 0) it stops the program that asks. The emulation keeps
+// none, so they are files here, one per process that is not in the first session (100000, launchd's and what it
+// starts), by process ID in /private/var/db/applehost-audit (emptied by process 1 when it starts), and one per
+// session ("s" and its ID). A process takes its own file if there is one (it set a session and then replaced its
+// program), else its parent's, else the first session.
+#define AUDIT_DIR "/private/var/db/applehost-audit"
+static bool audit_known;
+
+static bool audit_read(const char* name, uint8_t* info)
+{
+	char path[96];
+	snprintf(path, sizeof(path), AUDIT_DIR "/%s", name);
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return false;
+	bool whole = read(fd, info, 48) == 48;
+	close(fd);
+	return whole;
+}
+
+static void audit_write(const char* name, const uint8_t* info)
+{
+	char path[96];
+	snprintf(path, sizeof(path), AUDIT_DIR "/%s", name);
+	int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+	if (fd < 0)
+	{
+		mkdir(AUDIT_DIR, 0755);
+		fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+	}
+	if (fd < 0)
+		return;
+	write(fd, info, 48);
+	close(fd);
+}
+
+static void audit_store(bool session_too)
+{
+	char name[32];
+	snprintf(name, sizeof(name), "%d", (int) getpid());
+	audit_write(name, audit_mine);
+	if (session_too)
+	{
+		int32_t session;
+		memcpy(&session, audit_mine + 36, 4);
+		snprintf(name, sizeof(name), "s%d", session);
+		audit_write(name, audit_mine);
+	}
+}
+
+static void audit_resolve(void)
+{
+	static int resolved_for;
+	int pid = (int) getpid();
+	if (audit_known && resolved_for == pid)
+		return;
+	char name[32];
+	snprintf(name, sizeof(name), "%d", pid);
+	if (audit_known && resolved_for != pid)
+	{
+		// (a fork's child: what its parent had is in its memory; in a file too, for the children it will have)
+		int32_t session;
+		memcpy(&session, audit_mine + 36, 4);
+		if (session != 100000)
+			audit_write(name, audit_mine);
+	}
+	else if (!audit_read(name, audit_mine))
+	{
+		snprintf(name, sizeof(name), "%d", (int) getppid());
+		if (audit_read(name, audit_mine))
+			audit_store(false);
+		else
+		{
+			int32_t first = 100000;
+			memset(audit_mine, 0, sizeof(audit_mine));
+			memset(audit_mine, 0xff, 4); // no audit user
+			memcpy(audit_mine + 36, &first, 4);
+		}
+	}
+	resolved_for = pid;
+	audit_known = true;
+}
+
+// (when a program starts: process 1 empties the directory; every other finds its session)
+static void audit_start(void)
+{
+	if (getpid() != 1)
+	{
+		audit_resolve();
+		return;
+	}
+	DIR* directory = opendir(AUDIT_DIR);
+	if (!directory)
+		return;
+	for (struct dirent* entry; (entry = readdir(directory)); )
+	{
+		if (entry->d_name[0] == '.')
+			continue;
+		char path[96 + sizeof(entry->d_name)];
+		snprintf(path, sizeof(path), AUDIT_DIR "/%s", entry->d_name);
+		unlink(path);
+	}
+	closedir(directory);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Code signatures: what a program is entitled to
 
 // the path of a process's program (the first string of its arguments, as ps reads it)
@@ -2752,6 +2914,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 			verbose = true;
 	// (the root can ask too, for the processes launchd starts: it gives them an environment of their own and closes
 	// their descriptors. Their trace goes to a file of the host.)
+	audit_start();
 	bool by_root = !verbose && access("/private/var/db/applehost-verbose", F_OK) == 0;
 	if (by_root)
 		verbose = trace_terse = log_shared = true;
