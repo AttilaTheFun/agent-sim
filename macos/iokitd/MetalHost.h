@@ -28,7 +28,7 @@ enum : uint32_t
 	kEventCommandBufferDone = 100,
 	kCommandRenderPass = 7, kRenderPipeline = 30, kRenderBuffer = 31, kRenderBytes = 32, kRenderTexture = 33, kRenderSampler = 34,
 	kRenderBufferOffset = 35, kRenderViewport = 36, kRenderScissor = 37, kRenderCull = 38, kRenderWinding = 39, kRenderDraw = 46,
-	kRenderDrawIndexed = 47, kRenderEnd = 48,
+	kRenderDrawIndexed = 47, kRenderEnd = 48, kRenderDepthStencil = 44,
 };
 
 struct Header { uint32_t operation, size; uint64_t sequence; };
@@ -51,6 +51,14 @@ struct RenderPipeline
 	uint32_t depthFormat, stencilFormat, rasterSampleCount, alphaToCoverage, alphaToOne, rasterizationEnabled;
 	uint32_t inputPrimitiveTopology, hasVertexDescriptor, layouts, attributes;
 };
+struct Sampler
+{
+	uint32_t minFilter, magFilter, mipFilter, sAddress, tAddress, rAddress, borderColor, normalized;
+	float lodMinClamp, lodMaxClamp;
+	uint32_t lodAverage, maxAnisotropy, compareFunction, supportArgumentBuffers;
+};
+struct Stencil { uint32_t enabled, compare, stencilFail, depthFail, depthStencilPass, readMask, writeMask, pad; };
+struct DepthStencil { uint32_t depthCompare, depthWrite; Stencil front, back; };
 struct VertexLayout { uint32_t index, stride, stepFunction, stepRate; };
 struct VertexAttribute { uint32_t index, format, offset, bufferIndex; };
 

@@ -585,7 +585,14 @@ public:
 					return kIOReturnNoMemory;
 				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
 				m_resourceInfo[number] = { *(const uint16_t*) (asked + 8), *(const uint16_t*) (asked + 10), size };
-				if (arguments->structureInputSize >= 0xb8 + 39)
+				// (what kind of thing of Metal's the resource is, and the plugin's reference for it: 1 a buffer; 2 a
+				// texture; 6 a texture that is an IOSurface, whose ID is at +0x38 and whose description at +0x7c)
+				uint32_t kind = *(const uint32_t*) (asked + 0x58), reference = *(const uint32_t*) (asked + 0x5c);
+				if (kind == 1)
+					m_buffers[reference] = number;
+				else if (kind == 6 && arguments->structureInputSize >= 0x7c + 39)
+					hostSurfaceTexture(reference, *(const uint32_t*) (asked + 0x38), asked + 0x7c);
+				if (kind == 2 && arguments->structureInputSize >= 0xb8 + 39)
 				{
 					// (a texture: after the family's 0xb4 bytes, the plugin's reference for it, the number its
 					// commands name it by, and its description, packed: a byte of the type and four flags, the pixel
@@ -669,6 +676,10 @@ public:
 				uint32_t length = *(const uint32_t*) (asked + 16);
 				if (operation == 0xe && 20 + (uint64_t) length <= arguments->structureInputSize)
 					hostRenderPipeline(reference, asked + 20, length);
+				else if (operation == 3 && arguments->structureInputSize >= 0x20)
+					hostSampler(reference, *(const uint64_t*) (asked + 0x10), *(const float*) (asked + 0x18), *(const float*) (asked + 0x1c));
+				else if (operation == 4 && arguments->structureInputSize >= 0x2c)
+					hostDepthStencil(reference, (const uint32_t*) (asked + 0x10));
 			}
 			break;
 		case 28:
@@ -920,6 +931,109 @@ private:
 			m_hostPipelines[reference] = true;
 	}
 
+	enum : uint64_t { kHostSampler = 8ull << 32, kHostDepthStencil = 9ull << 32, kHostSurface = 10ull << 32 };
+
+	// A sampler, as the plugin packs one: filters in the low bits (minification, magnification: 2 bits each), the
+	// address modes at bits 8, 12 and 16 (3 bits each), the anisotropy at bit 26 (5 bits), normalized coordinates
+	// at bit 31; then the level-of-detail clamps
+	void hostSampler(uint32_t reference, uint64_t packed, float lodMin, float lodMax)
+	{
+		MetalHost* to = host();
+		if (!to)
+			return;
+		vkmtl::Sampler sampler = {};
+		sampler.minFilter = packed & 3;
+		sampler.magFilter = (packed >> 2) & 3;
+		sampler.mipFilter = (packed >> 4) & 3;
+		sampler.sAddress = (packed >> 8) & 7;
+		sampler.tAddress = (packed >> 12) & 7;
+		sampler.rAddress = (packed >> 16) & 7;
+		sampler.maxAnisotropy = (packed >> 26) & 31;
+		sampler.normalized = (packed >> 31) & 1;
+		sampler.lodMinClamp = lodMin;
+		sampler.lodMaxClamp = lodMax;
+		vkmtl::Writer made;
+		made.u64(m_hostBase | kHostSampler | reference).put(&sampler, sizeof(sampler));
+		std::vector<uint8_t> answer;
+		bool taken = to->call(vkmtl::kSamplerNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU sampler %u (0x%llx) at the host: %s\n", reference, (unsigned long long) packed, taken ? "made" : "refused");
+	}
+
+	// A depth and stencil state: the depth comparison in the low 3 bits and whether depth is written in the next,
+	// then for the front and the back the stencil's packed operations and its two masks
+	void hostDepthStencil(uint32_t reference, const uint32_t* packed)
+	{
+		MetalHost* to = host();
+		if (!to)
+			return;
+		vkmtl::DepthStencil state = {};
+		state.depthCompare = packed[0] & 7;
+		state.depthWrite = (packed[0] >> 3) & 1;
+		vkmtl::Writer made;
+		made.u64(m_hostBase | kHostDepthStencil | reference).put(&state, sizeof(state));
+		std::vector<uint8_t> answer;
+		bool taken = to->call(vkmtl::kDepthStencilNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU depth and stencil state %u (0x%x) at the host: %s\n", reference, packed[0], taken ? "made" : "refused");
+	}
+
+	// A texture that is an IOSurface: the surface's memory is a buffer of the host's, the texture one over it
+	void hostSurfaceTexture(uint32_t reference, uint32_t surfaceID, const uint8_t* packed)
+	{
+		MetalHost* to = host();
+		auto found = gAppleSurfaces.find(surfaceID);
+		if (!to || found == gAppleSurfaces.end() || found->second->fd[0] < 0)
+		{
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: GPU texture %u of surface %u: no such surface, or no host\n", reference, surfaceID);
+			return;
+		}
+		AppleSurface* surface = found->second;
+		if (!m_hostSurfaces.count(surfaceID))
+		{
+			vkmtl::Writer buffer;
+			buffer.u64(m_hostBase | kHostSurface | surfaceID).u64(surface->fdSize[0]).u64(0).u64(0).u32(1).u32(1);
+			std::vector<uint8_t> answer;
+			if (!to->call(vkmtl::kBufferNew, buffer.bytes, &answer, surface->fd[0]) || answer.size() < 8 || *(const int32_t*) answer.data() != 0)
+			{
+				fprintf(stderr, "iokitd: the Metal host did not take surface %u's memory\n", surfaceID);
+				return;
+			}
+			m_hostSurfaces[surfaceID] = true;
+		}
+		vkmtl::TextureDescription d = {};
+		d.textureType = packed[0] & 0xf;
+		d.pixelFormat = *(const uint16_t*) (packed + 1);
+		d.usage = *(const uint32_t*) (packed + 3);
+		d.width = *(const uint32_t*) (packed + 7);
+		d.height = *(const uint32_t*) (packed + 0xb);
+		d.depth = *(const uint32_t*) (packed + 0xf);
+		d.mipmapLevelCount = *(const uint16_t*) (packed + 0x13);
+		d.sampleCount = *(const uint16_t*) (packed + 0x15);
+		d.arrayLength = *(const uint16_t*) (packed + 0x17);
+		d.swizzle = *(const uint32_t*) (packed + 0x23);
+		vkmtl::Writer made;
+		made.u64(m_hostBase | kHostTexture | reference).u64(m_hostBase | kHostSurface | surfaceID).put(&d, sizeof(d));
+		made.u64(0).u64(surface->bytesPerRow).u32(1).u32(0);
+		std::vector<uint8_t> answer;
+		bool taken = to->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+		if (taken)
+			m_hostTextures[reference] = true;
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU texture %u is surface %u (%llu by %llu, format %u, usage 0x%llx) at the host: %s\n", reference, surfaceID,
+				(unsigned long long) d.width, (unsigned long long) d.height, d.pixelFormat, (unsigned long long) d.usage, taken ? "made" : "refused");
+	}
+
+	// (a buffer of Metal's, by the plugin's reference, as the host's: made there when first used)
+	uint64_t hostBufferFor(uint32_t reference)
+	{
+		auto found = m_buffers.find(reference);
+		if (found == m_buffers.end() || !hostBuffer(found->second))
+			return 0;
+		return m_hostBase | kHostBuffer | found->second;
+	}
+
 	// A render pass for the host, of the plugin's packed descriptor
 	void hostPass(const uint8_t* descriptor, vkmtl::Writer& commands)
 	{
@@ -998,6 +1112,104 @@ private:
 				// setRenderPipelineState: the pipeline's reference
 				uint64_t pipeline = m_hostBase | kHostPipeline | *(const uint32_t*) (stream + at + 8);
 				commands.command(vkmtl::kRenderPipeline, &pipeline, 8);
+				count++;
+			}
+			else if (to && inPass && (command == 0x7d || command == 0x6e) && size - 8 >= 8)
+			{
+				// setVertexBuffers (0x7d), setFragmentBuffers (0x6e): the first index and how many, then for each
+				// the buffer's reference and its offset (12 bytes)
+				const uint8_t* a = stream + at + 8;
+				uint32_t first = *(const uint32_t*) a, many = *(const uint32_t*) (a + 4);
+				for (uint32_t i = 0; i < many && 8 + 12 * (i + 1) <= size - 8; i++)
+				{
+					struct { uint64_t buffer, offset; uint32_t stage, index; } bind = { hostBufferFor(*(const uint32_t*) (a + 8 + 12 * i)), 0, command == 0x6e, first + i };
+					memcpy(&bind.offset, a + 8 + 12 * i + 4, 8);
+					commands.command(vkmtl::kRenderBuffer, &bind, sizeof(bind));
+					count++;
+				}
+			}
+			else if (to && inPass && (command == 0x7e || command == 0x6f) && size - 8 >= 12)
+			{
+				// setVertexBufferOffset (0x7e), setFragmentBufferOffset (0x6f): the index, then the offset
+				const uint8_t* a = stream + at + 8;
+				struct { uint64_t offset; uint32_t stage, index; } moved = { 0, command == 0x6f, *(const uint32_t*) a };
+				memcpy(&moved.offset, a + 4, 8);
+				commands.command(vkmtl::kRenderBufferOffset, &moved, sizeof(moved));
+				count++;
+			}
+			else if (to && inPass && (command == 0x72 || command == 0x81) && size - 8 >= 8)
+			{
+				// setFragmentTextures (0x72), setVertexTextures (0x81): the first index and how many, then references
+				const uint8_t* a = stream + at + 8;
+				uint32_t first = *(const uint32_t*) a, many = *(const uint32_t*) (a + 4);
+				for (uint32_t i = 0; i < many && 8 + 4 * (i + 1) <= size - 8; i++)
+				{
+					uint32_t reference = *(const uint32_t*) (a + 8 + 4 * i);
+					struct { uint64_t texture; uint32_t stage, index; } bind = { reference && m_hostTextures.count(reference) ? m_hostBase | kHostTexture | reference : 0,
+						command == 0x72, first + i };
+					commands.command(vkmtl::kRenderTexture, &bind, sizeof(bind));
+					count++;
+				}
+			}
+			else if (to && inPass && (command == 0x70 || command == 0x7f) && size - 8 >= 8)
+			{
+				// setFragmentSamplerStates (0x70), setVertexSamplerStates (0x7f): likewise
+				const uint8_t* a = stream + at + 8;
+				uint32_t first = *(const uint32_t*) a, many = *(const uint32_t*) (a + 4);
+				for (uint32_t i = 0; i < many && 8 + 4 * (i + 1) <= size - 8; i++)
+				{
+					uint32_t reference = *(const uint32_t*) (a + 8 + 4 * i);
+					struct { uint64_t sampler; uint32_t stage, index, hasLod; float lodMin, lodMax; uint32_t pad; } bind =
+						{ reference ? m_hostBase | kHostSampler | reference : 0, command == 0x70, first + i, 0, 0, 0, 0 };
+					commands.command(vkmtl::kRenderSampler, &bind, sizeof(bind));
+					count++;
+				}
+			}
+			else if (to && inPass && command == 0x82 && size - 8 >= 48)
+				commands.command(vkmtl::kRenderViewport, stream + at + 8, 48), count++; // six doubles: x, y, width, height, near, far
+			else if (to && inPass && command == 0x75 && size - 8 >= 32)
+				commands.command(vkmtl::kRenderScissor, stream + at + 8, 32), count++; // x, y, width, height
+			else if (to && inPass && command == 0x6b && size - 8 >= 8)
+			{
+				uint32_t cull[2] = { *(const uint32_t*) (stream + at + 8), 0 };
+				commands.command(vkmtl::kRenderCull, cull, sizeof(cull)), count++;
+			}
+			else if (to && inPass && command == 0x73 && size - 8 >= 8)
+			{
+				uint32_t winding[2] = { *(const uint32_t*) (stream + at + 8), 0 };
+				commands.command(vkmtl::kRenderWinding, winding, sizeof(winding)), count++;
+			}
+			else if (to && inPass && command == 0x68 && size - 8 >= 4)
+			{
+				uint32_t reference = *(const uint32_t*) (stream + at + 8);
+				uint64_t state = reference ? m_hostBase | kHostDepthStencil | reference : 0;
+				commands.command(vkmtl::kRenderDepthStencil, &state, 8), count++;
+			}
+			else if (to && inPass && command == 0x7 && size - 8 >= 12)
+			{
+				// drawIndexedPrimitives, small: the primitive's type and the index type (16 bits each), the index
+				// buffer's reference, how many indices and the offset in the buffer (16 bits each)
+				const uint8_t* a = stream + at + 8;
+				struct { uint32_t primitive, indexCount, indexType, instanceCount; uint64_t indexBuffer, indexOffset; int32_t baseVertex; uint32_t baseInstance; } draw =
+					{ *(const uint16_t*) a, *(const uint16_t*) (a + 8), *(const uint16_t*) (a + 2), 1, hostBufferFor(*(const uint32_t*) (a + 4)), *(const uint16_t*) (a + 10), 0, 0 };
+				commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
+				count++;
+			}
+			else if (to && inPass && command == 0x6 && size - 8 >= 24)
+			{
+				// ... large: the count and the offset as 64 bits
+				const uint8_t* a = stream + at + 8;
+				struct { uint32_t primitive, indexCount, indexType, instanceCount; uint64_t indexBuffer, indexOffset; int32_t baseVertex; uint32_t baseInstance; } draw =
+					{ *(const uint16_t*) a, (uint32_t) *(const uint64_t*) (a + 8), *(const uint16_t*) (a + 2), 1, hostBufferFor(*(const uint32_t*) (a + 4)), *(const uint64_t*) (a + 16), 0, 0 };
+				commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
+				count++;
+			}
+			else if (to && inPass && command == 0x3 && size - 8 >= 8)
+			{
+				// drawPrimitives with instances, small: the first vertex, how many, the instances, the type (16 bits each)
+				const uint8_t* a = stream + at + 8;
+				uint32_t draw[6] = { *(const uint16_t*) (a + 6), *(const uint16_t*) a, *(const uint16_t*) (a + 2), *(const uint16_t*) (a + 4), 0, 0 };
+				commands.command(vkmtl::kRenderDraw, draw, sizeof(draw));
 				count++;
 			}
 			else if (to && inPass && command == 0x1 && size - 8 >= 8)
@@ -1147,7 +1359,8 @@ private:
 	std::map<uint32_t, ResourceInfo> m_resourceInfo;
 	std::map<uint32_t, uint32_t> m_textures; // the plugin's reference for a texture -> its resource
 	uint64_t m_hostBase = 0, m_hostCommandBuffers = 0;
-	std::map<uint32_t, bool> m_hostBuffers, m_hostTextures, m_hostFunctions, m_hostPipelines;
+	std::map<uint32_t, bool> m_hostBuffers, m_hostTextures, m_hostFunctions, m_hostPipelines, m_hostSurfaces;
+	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
 	uint32_t m_commandQueues = 0, m_notificationQueues = 0, m_resources = 0, m_sharedMemories = 0;
 	uint64_t m_resourceCursor = 0x114000;
 };
