@@ -997,6 +997,15 @@ struct jump applehost_adopt_wqthread(uint64_t self, uint64_t* arguments)
 		for (int i = 0; i < count && i < 8; i++)
 			LOG("applehost:   event: ident 0x%llx filter %d flags 0x%x fflags 0x%x data %lld ext 0x%llx %lld\n", events[i].ident, events[i].filter,
 				events[i].flags, events[i].fflags, events[i].data, events[i].ext[0], events[i].ext[1]);
+			if (events[i].filter == -8 && events[i].ext[0] && events[i].ext[1] >= 24 && events[i].fflags == 0)
+			{
+				// (a message that came with the event: its ID and size, and its trailer: type, size, sequence, the
+				// sender's security token, then its audit token, whose sixth word is the sender's process)
+				const uint32_t* m = (const uint32_t*) events[i].ext[0];
+				const uint32_t* trailer = (const uint32_t*) ((const char*) m + ((m[1] + 3) & ~3u));
+				LOG("applehost:   message %u, %u bytes; trailer %x %x %x; %x %x; %x %x %x %x %x %x %x %x\n", m[5], m[1], trailer[0], trailer[1], trailer[2],
+					trailer[3], trailer[4], trailer[5], trailer[6], trailer[7], trailer[8], trailer[9], trailer[10], trailer[11], trailer[12]);
+			}
 	}
 	if (t->port)
 		arguments[1] = t->port;
