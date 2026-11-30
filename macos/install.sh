@@ -436,6 +436,14 @@ if "registerAppleServices" not in s:
     assert old in s
     s = s.replace(old, old + "void registerAppleServices(ServiceRegistry* registry);\n", 1)
     open(p, "w").write(s)
+# IORegistryEntryCreateIterator with kIORegistryIterateParents walks up (diskarbitrationd looks for a disk's storage
+# device that way); iokitd walked down whatever was asked
+p = d + "/src/IORegistryEntry.mm"
+s = open(p).read()
+old = "ioRegistryCreateIterator(e, plane, options, true, true);"
+if old in s:
+    s = s.replace(old, "ioRegistryCreateIterator(e, plane, options, true, !(options & kIORegistryIterateParents));")
+    open(p, "w").write(s)
 p = d + "/src/ServiceRegistry.mm"
 s = open(p).read()
 if "IOKITD_TRACE" not in s:
