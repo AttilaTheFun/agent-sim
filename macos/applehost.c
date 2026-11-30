@@ -552,6 +552,16 @@ static long mach_msg2(long* a)
 		LOG("applehost: mach_msg2: xpc: %s\n", text);
 	}
 	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
+	if ((options & MACH64_MSG_VECTOR) && (options & 2) && ret == 0)
+	{
+		// the auxiliary data of a received message: none comes through the old trap. Said so in the buffer for it
+		// (its header's size, zero), which otherwise holds what the caller left there.
+		const struct mach_msg_vector* v = (const struct mach_msg_vector*) a[0];
+		if (v[1].rcv_addr && v[1].rcv_size >= 8)
+			memset((void*) v[1].rcv_addr, 0, 8);
+		else if (v[1].data && v[1].rcv_size >= 8)
+			memset((void*) v[1].data, 0, 8);
+	}
 	if (verbose && !trace_terse && (options & 2) && ret == 0)
 	{
 		const uint32_t* r = (const uint32_t*) (rcv_addr ? rcv_addr : data);
