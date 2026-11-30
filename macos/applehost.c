@@ -80,6 +80,8 @@ static long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, 
 #define LINUX_NR_gettid 178
 #define LINUX_NR_fcntl 25
 #define LOG_FD 200
+#define LINUX_NR_dup3 24
+#define LINUX_NR_close 57
 #define LINUX_SIGSYS 31
 #define LINUX_SA_SIGINFO 4
 #define LINUX_SA_NODEFER 0x40000000
@@ -663,8 +665,6 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		// onto itself: the descriptor, if it is one (Linux has only dup3, which refuses that)
 		if (args[0] == args[1])
 			ret = linux_syscall(args[0], 1 /* F_GETFD */, 0, 0, 0, 0, LINUX_NR_fcntl) >= 0 ? args[0] : -9 /* EBADF */;
-		else if (verbose && args[1] == 2 && keep_stderr)
-			ret = 2; // tracing process 1: its stderr stays where the trace goes (dyld points it at /dev/null), and the emulation's own messages with it
 		else
 			ret = bsd(nr, args);
 		break;
@@ -740,7 +740,23 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			mc->x[1] = 0;
 		break;
 	default:
-		ret = bsd(nr, args);
+		if (keep_stderr && (nr == 367 || nr == 368 || nr == 374 || nr == 375))
+		{
+			// tracing process 1, whose stderr is /dev/null: what the emulation says while it runs these (it says why
+			// before it gives up) goes to the trace
+			long saved = linux_syscall(2, 0 /* F_DUPFD */, LOG_FD + 1, 0, 0, 0, LINUX_NR_fcntl);
+			linux_syscall(LOG_FD, 2, 0, 0, 0, 0, LINUX_NR_dup3);
+			ret = bsd(nr, args);
+			if (saved >= 0)
+			{
+				linux_syscall(saved, 2, 0, 0, 0, 0, LINUX_NR_dup3);
+				linux_syscall(saved, 0, 0, 0, 0, 0, LINUX_NR_close);
+			}
+			else
+				linux_syscall(2, 0, 0, 0, 0, 0, LINUX_NR_close);
+		}
+		else
+			ret = bsd(nr, args);
 		break;
 	}
 	if (verbose && (nr == 374 || nr == 375))
@@ -1400,7 +1416,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	}
 	if (verbose)
 		LOG("applehost: %s\n", path);
-	keep_stderr = getpid() == 1;
+	keep_stderr = verbose && getpid() == 1;
 	kernel = __darling_applehost_interface();
 	*kernel->apple_userland = true;
 	// Darling's libpthread's TSD, in its thread structure
