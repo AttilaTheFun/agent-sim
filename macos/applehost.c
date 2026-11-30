@@ -599,6 +599,19 @@ static long mach_msg2(long* a)
 		const uint32_t* r = (const uint32_t*) (rcv_addr ? rcv_addr : data);
 		LOG("applehost: mach_msg2: received id %u, %u bytes: %x %x %x %x %x %x %x %x\n", r[5], r[1], r[6], r[7], r[8], r[9], r[10], r[11],
 			r[12], r[13]);
+		if (r[5] >= 0x10000000 && r[1] > 28 && r[1] <= rcv_size)
+		{
+			// an XPC message: its text
+			char text[400];
+			uint32_t n = r[1] - 24 < sizeof(text) - 1 ? r[1] - 24 : sizeof(text) - 1;
+			for (uint32_t i = 0; i < n; i++)
+			{
+				char c = ((const char*) r)[24 + i];
+				text[i] = c >= 32 && c < 127 ? c : '.';
+			}
+			text[n] = 0;
+			LOG("applehost: mach_msg2: received xpc: %s\n", text);
+		}
 	}
 	return ret;
 }
