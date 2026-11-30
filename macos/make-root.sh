@@ -61,6 +61,33 @@ mv root/sbin/mount root/sbin/mount.apple
 printf '%s\n' '#!/bin/sh' "# In a container the boot volumes are already there: the mount phases launchd runs at boot (mount -P <n>) have" "# nothing to do. Anything else is Apple's mount." '[ "$1" = "-P" ] && exit 0' 'exec /sbin/mount.apple "$@"' > root/sbin/mount
 chmod 755 root/sbin/mount
 
+# Darling's IOKit server, started by Apple's launchd: a program of Darling's own, with Darling's libraries
+cat > root/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.agent-sim.iokitd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Volumes/SystemRoot/usr/local/libexec/darling/usr/sbin/iokitd</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>DYLD_ROOT_PATH</key>
+		<string>/Volumes/SystemRoot/usr/local/libexec/darling</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/Volumes/SystemRoot/tmp/iokitd.err</string>
+</dict>
+</plist>
+PLIST
+
 # the cache, baked, where applehost looks for it, with Apple's dyld beside it
 mkdir -p root/System/Library/dyld
 dscbake "$(ls -d cache/*/ | head -1)" root/System/Library/dyld/baked

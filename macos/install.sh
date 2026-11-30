@@ -374,7 +374,47 @@ if "mldr_load_high" not in s:
     s = s.replace(old, old + "int mldr_load_high;\n", 1)
     open(p, "w").write(s)
 PY
-cd "$D/build" && ninja system_loader system_kernel mldr darlingserver darling 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
+# iokitd (Darling's IOKit, a program of Darling's own): under Apple's launchd, which does not speak Darling's
+# bootstrap protocol, it makes its ports itself; clients reach it as the host's IO main port
+python3 - "$D/src/external/iokitd/src/main.mm" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+if "own_port" not in s:
+    old = """	ret = bootstrap_check_in(bootstrap_port, SERVICE_NAME, &g_masterPort);
+
+	if (ret != KERN_SUCCESS)
+	{"""
+    assert old in s
+    s = s.replace(old, """	ret = bootstrap_check_in(bootstrap_port, SERVICE_NAME, &g_masterPort);
+	if (ret != KERN_SUCCESS)
+		ret = own_port(&g_masterPort);
+
+	if (ret != KERN_SUCCESS)
+	{""", 1)
+    old = """	ret = bootstrap_check_in(bootstrap_port, kIOPMServerBootstrapName, &g_powerManagementPort);
+
+	if (ret != KERN_SUCCESS)
+	{"""
+    assert old in s
+    s = s.replace(old, """	ret = bootstrap_check_in(bootstrap_port, kIOPMServerBootstrapName, &g_powerManagementPort);
+	if (ret != KERN_SUCCESS)
+		ret = own_port(&g_powerManagementPort);
+
+	if (ret != KERN_SUCCESS)
+	{""", 1)
+    old = "int main(int argc, const char** argv)\n{"
+    assert old in s
+    s = s.replace(old, """// a port of its own, where launchd has none for it (a launchd that is not Darling's)
+static kern_return_t own_port(mach_port_t* port)
+{
+	return mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, port);
+}
+
+""" + old, 1)
+    open(p, "w").write(s)
+PY
+cd "$D/build" && ninja system_loader system_kernel mldr darlingserver darling iokitd 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
 put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }
 put "$D/build/src/external/dyld/dyld" /usr/local/libexec/darling/usr/lib/dyld
@@ -386,4 +426,6 @@ S=$(find "$D/build/src/external/darlingserver" -maxdepth 2 -name darlingserver -
 [ -n "$S" ] && put "$S" /usr/local/bin/darlingserver
 L=$(find "$D/build/src/startup" -maxdepth 1 -name darling -type f | head -1)
 [ -n "$L" ] && put "$L" /usr/local/bin/darling && chmod 4755 /usr/local/bin/darling
+I=$(find "$D/build/src/external/iokitd" -maxdepth 1 -name iokitd -type f | head -1)
+[ -n "$I" ] && put "$I" /usr/local/libexec/darling/usr/sbin/iokitd
 ls -la /usr/local/libexec/darling/usr/lib/dyld /usr/local/libexec/darling/usr/libexec/darling/mldr
