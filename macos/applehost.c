@@ -575,6 +575,57 @@ static void client_memory_words(uint32_t connection, uint32_t reply_port, char* 
 	}
 }
 
+// Buffers of the GPU's that are the program's own memory (Metal's newBufferWithBytesNoCopy; the plugin asks for a
+// resource of kind 1 with the memory's address at +0x38 and its length at +0x48). A kernel pins the pages; iokitd
+// has memory of its own for every resource, which the host draws from. So what the program's pages hold is copied
+// into iokitd's: when the buffer is made, and before every submission of commands on the connection (trap 0).
+// WindowServer makes such buffers over the pictures and the text other programs share with it; drawn from
+// iokitd's empty memory, they were nothing. (Read through the kernel: the program may have unmapped the pages.)
+static struct { uint32_t connection; uint64_t from, to, length; } own_buffers[512];
+
+static void own_buffers_sync(uint32_t connection, int only)
+{
+	long mem = -1;
+	for (int i = only >= 0 ? only : 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
+	{
+		if (own_buffers[i].length && own_buffers[i].connection == connection)
+		{
+			if (mem < 0)
+				mem = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */);
+			long got = mem >= 0 ? linux_syscall(mem, (long) own_buffers[i].to, (long) own_buffers[i].length, (long) own_buffers[i].from, 0, 0, 67 /* pread64 */) : -1;
+			if (got != (long) own_buffers[i].length)
+				own_buffers[i].length = 0; // (gone: the memory, or what it was copied to)
+		}
+		if (only >= 0)
+			break;
+	}
+	if (mem >= 0)
+		linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
+}
+
+static void own_buffer_made(uint32_t connection, uint64_t from, uint64_t to, uint64_t length)
+{
+	int slot = -1;
+	for (int i = 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
+	{
+		// (the same pages again: the buffer that was over them is gone)
+		if (own_buffers[i].length && own_buffers[i].connection == connection && own_buffers[i].from == from)
+			own_buffers[i].length = 0;
+		if (slot < 0 && !own_buffers[i].length)
+			slot = i;
+	}
+	if (slot < 0)
+		return;
+	own_buffers[slot].connection = connection;
+	own_buffers[slot].from = from;
+	own_buffers[slot].to = to;
+	own_buffers[slot].length = length;
+	own_buffers_sync(connection, slot);
+	if (verbose)
+		LOG("applehost[%d]: a GPU buffer over the program's memory at 0x%llx, 0x%llx bytes, is kept in step at 0x%llx\n", trace_pid,
+			(unsigned long long) from, (unsigned long long) length, (unsigned long long) to);
+}
+
 // iokit_user_client_trap (IOConnectTrap0 to 6): a call into the kernel's driver with six words, some of them
 // addresses the driver reads and writes. iokitd gets it as a method of the connection, 0x10000 + the trap's index,
 // with the six words and this process's Linux ID (it reads what they point to itself); its answer's first scalar is
@@ -584,6 +635,8 @@ static void client_memory_words(uint32_t connection, uint32_t reply_port, char* 
 static long user_client_trap(long* a)
 {
 	uint32_t connection = (uint32_t) a[0], index = (uint32_t) a[1];
+	if (index == 0)
+		own_buffers_sync(connection, -1);
 	long none[9] = { 0 };
 	uint32_t reply_port = (uint32_t) mach(26 /* mach_reply_port */, none);
 	uint32_t message[1200];
@@ -818,6 +871,20 @@ static long mach_msg2(long* a)
 		if (surface)
 			*scalar = surface;
 	}
+	uint64_t own_from = 0, own_length = 0;
+	if (request && id == 2865 && send_size >= 44 + 0x70 && ((const uint32_t*) data)[8] == 9 && ((const uint32_t*) data)[9] == 0
+		&& ((const uint32_t*) data)[10] >= 0x70)
+	{
+		// (a resource of the GPU's is asked for: a buffer over the program's own memory? See own_buffers.)
+		const char* asked = (const char*) data + 44;
+		uint32_t kind;
+		memcpy(&kind, asked + 0x58, 4);
+		if (kind == 1)
+		{
+			memcpy(&own_from, asked + 0x38, 8);
+			memcpy(&own_length, asked + 0x48, 8);
+		}
+	}
 	uint64_t mapped_size = 0;
 	if (request && id == 4811 && send_size >= 100 && verbose)
 		memcpy(&mapped_size, (const uint32_t*) data + 14, 8);
@@ -886,6 +953,14 @@ static long mach_msg2(long* a)
 		{
 			// (any client memory words in what a connection answers, among its bytes and its scalars)
 			client_memory_words(remote, local, (char*) r + 40, r[9]);
+			if (own_from && own_length && r[9] >= 16)
+			{
+				// (the resource's memory, iokitd's, is the answer's second word, an address by now)
+				uint64_t to;
+				memcpy(&to, (char*) r + 48, 8);
+				if (to && (to >> 40) != 0x415056)
+					own_buffer_made(remote, own_from, to, own_length);
+			}
 			uint32_t* scalars = (uint32_t*) ((char*) r + 40 + ((r[9] + 3) & ~3u));
 			if (scalars[0] <= 16 && (char*) (scalars + 1) + 8 * scalars[0] <= (char*) r + r[1])
 			{
