@@ -1205,7 +1205,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		for (long i = 0; entries && i < count && (i + 1) * 2168 <= room; i++)
 		{
 			char* fs = entries + i * 2168; // struct statfs64: f_fstypename at 72, f_mntonname at 88, f_mntfromname at 1112
-			if (strncmp(fs + 1112, "/dev/overlay", 13) == 0 || strcmp(fs + 72, "overlay") == 0)
+			if (strcmp(fs + 1112, "/dev/overlay") == 0 || strcmp(fs + 1112, "overlay") == 0 || strcmp(fs + 72, "overlay") == 0)
 			{
 				memset(fs + 1112, 0, 1024);
 				strcpy(fs + 1112, "/dev/disk3s1s1");
