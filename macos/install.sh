@@ -459,6 +459,12 @@ if "IOKITD_TRACE" not in s:
 
 	return matching;""", 1)
     open(p, "w").write(s)
+# Apple's programs get macos/iokitd's IOSurfaceRoot; Darling's own is not registered beside it
+p = d + "/src/main.mm"
+s = open(p).read()
+if "	IOSurfaceRoot::registerSelf(registry);\n" in s:
+    s = s.replace("	IOSurfaceRoot::registerSelf(registry);\n", "", 1)
+    open(p, "w").write(s)
 # ... and every method called on a connection (IOConnectCallMethod), whatever the service
 p = d + "/src/IOUserClientApple.mm"
 s = open(p).read()

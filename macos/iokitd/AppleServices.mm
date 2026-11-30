@@ -164,6 +164,34 @@ public:
 	}
 };
 
+// IOSurfaceRoot as macOS's IOSurface framework speaks to it (iokitd's own IOSurfaceRoot answers Darling's framework:
+// the same selector numbers, other structures). What a Mac's kernel was seen to answer (macOS 27, a virtual Mac):
+//   13  no input; 40 bytes out: the limits (two alignment masks, then the page mask and the largest sizes)
+//   44  one scalar in; "not found" for a process that has nothing registered
+//    0  create: one scalar in (0), the properties as a binary-serialized dictionary; 3176 bytes out, with the
+//       surface's memory and two shared read-only regions mapped in the caller (addresses at +0x00, +0x08, +0x10),
+//       its ID (+0x18), allocation size (+0x20), width, height, bytes per row (+0x28, +0x30, +0x38) and pixel
+//       format (+0x48). Not done yet: answered "unsupported", which the framework takes for "no surface".
+class AppleSurfaceClient : public AppleUserClient
+{
+public:
+	AppleSurfaceClient(uint32_t type) : AppleUserClient("IOSurfaceRoot", type, 0, nullptr) {}
+
+	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments* arguments) override
+	{
+		if (selector == 13 && arguments->structureOutput && arguments->structureOutputSize >= 40)
+		{
+			struct { uint32_t addressMask, rowMask; uint64_t pageMask, maxWidth, maxHeight, more; } limits = { 0x7f, 0x7f, 0x7fff, 0x4000, 0x4000, 0x10000 };
+			memcpy(arguments->structureOutput, &limits, sizeof(limits));
+			arguments->structureOutputSize = sizeof(limits);
+			return kIOReturnSuccess;
+		}
+		if (selector == 44)
+			return kIOReturnNotFound;
+		return kIOReturnUnsupported;
+	}
+};
+
 // IOHIDSystem's shared memory, as IOHIDSystem::initShmem leaves it: the offsets, then the globals with an empty
 // event queue (each element of the queue names the next)
 static void initEventGlobals(void* memory, size_t size)
@@ -364,6 +392,12 @@ void registerAppleServices(ServiceRegistry* registry)
 	display->makeClient = [](uint32_t type) -> IOUserClient* { return new ParavirtDisplayClient(type); };
 	registry->registerService(display);
 	display->registerInPlane(kIOServicePlane, "AppleParavirtDisplay", gpu);
+
+	// IOSurfaceRoot for Apple's IOSurface framework (iokitd's own is left out of the registry: install.sh)
+	static AppleService* surfaces = new AppleService("IOSurfaceRoot", @{ @"IOClass": @"IOSurfaceRoot", @"IOMatchCategory": @"IOSurfaceRoot" });
+	surfaces->makeClient = [](uint32_t type) -> IOUserClient* { return new AppleSurfaceClient(type); };
+	registry->registerService(surfaces);
+	surfaces->registerInPlane(kIOServicePlane, "IOSurfaceRoot", resources);
 
 	// Stand-ins by name (IOKITD_STAND_INS, separated by commas): services that only have to be there, each with a
 	// connection that takes every call. The list is the LaunchDaemon's (macos/make-root.sh), with the reason for each.
