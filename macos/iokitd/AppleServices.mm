@@ -1342,6 +1342,7 @@ private:
 		vkmtl::Writer commands;
 		uint32_t count = 0;
 		bool inPass = false;
+		bool boundHere[2][32] = {};
 		for (size_t at = 8; at + 8 <= length; )
 		{
 			uint32_t command = *(const uint32_t*) (stream + at), size = *(const uint32_t*) (stream + at + 4);
@@ -1354,8 +1355,24 @@ private:
 					snprintf(text + 2 * i, 3, "%02x", stream[at + 8 + i]);
 				fprintf(stderr, "iokitd: GPU command 0x%x, %u bytes: %s\n", command, size - 8, text);
 			}
+			// (a command's number is its low half: the high one is set on some large draws)
+			if (command > 0xffff)
+				command &= 0xffff;
+			// Command 0 that is not a draw's 20 bytes is a group: two words, then commands of the usual form, which
+			// are read as they come.
+			if (command == 0 && size - 8 != 20 && size - 8 >= 16)
+			{
+				uint32_t inner = *(const uint32_t*) (stream + at + 20);
+				if (inner >= 8 && inner <= size - 16)
+				{
+					at += 16;
+					continue;
+				}
+			}
 			if (command == 0x1a && size - 8 >= 584)
 			{
+				// (a pass starts with nothing bound: a buffer bound before is bound again when only its offset is set)
+				memset(boundHere, 0, sizeof(boundHere));
 				if (!to)
 					renderPass(stream + at + 8);
 				else
@@ -1384,6 +1401,11 @@ private:
 				{
 					struct { uint64_t buffer, offset; uint32_t stage, index; } bind = { hostBufferFor(*(const uint32_t*) (a + 8 + 12 * i)), 0, command == 0x6e, first + i };
 					memcpy(&bind.offset, a + 8 + 12 * i + 4, 8);
+					if (first + i < 32)
+					{
+						m_lastBuffer[bind.stage][first + i] = bind.buffer;
+						boundHere[bind.stage][first + i] = true;
+					}
 					commands.command(vkmtl::kRenderBuffer, &bind, sizeof(bind));
 					count++;
 				}
@@ -1394,7 +1416,16 @@ private:
 				const uint8_t* a = stream + at + 8;
 				struct { uint64_t offset; uint32_t stage, index; } moved = { 0, command == 0x6f, *(const uint32_t*) a };
 				memcpy(&moved.offset, a + 4, 8);
-				commands.command(vkmtl::kRenderBufferOffset, &moved, sizeof(moved));
+				if (moved.index < 32 && !boundHere[moved.stage][moved.index] && m_lastBuffer[moved.stage][moved.index])
+				{
+					// (the plugin sets only the offset of a buffer it bound in an earlier pass: Apple's host keeps
+					// the bindings from pass to pass; Metal's encoders start with none)
+					struct { uint64_t buffer, offset; uint32_t stage, index; } bind = { m_lastBuffer[moved.stage][moved.index], moved.offset, moved.stage, moved.index };
+					commands.command(vkmtl::kRenderBuffer, &bind, sizeof(bind));
+					boundHere[moved.stage][moved.index] = true;
+				}
+				else
+					commands.command(vkmtl::kRenderBufferOffset, &moved, sizeof(moved));
 				count++;
 			}
 			else if (to && inPass && (command == 0x72 || command == 0x81) && size - 8 >= 8)
@@ -1656,6 +1687,7 @@ private:
 	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
 	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes; };
 	std::map<uint32_t, Upload> m_hostUploads;
+	uint64_t m_lastBuffer[2][32] = {}; // (the buffer last bound to each vertex and fragment slot, as the host's)
 	uint32_t m_commandQueues = 0, m_notificationQueues = 0, m_resources = 0, m_sharedMemories = 0;
 	uint64_t m_resourceCursor = 0x114000;
 };
