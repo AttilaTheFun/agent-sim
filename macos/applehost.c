@@ -51,6 +51,9 @@ extern uint64_t mach_continuous_time(void);
 #define LOG_FD 200
 #define LINUX_SIGSYS 31
 #define LINUX_SA_SIGINFO 4
+#define LINUX_SA_NODEFER 0x40000000
+#define LINUX_NR_rt_sigprocmask 135
+#define UC_SIGMASK 40
 #define LINUX_PR_SET_NO_NEW_PRIVS 38
 #define LINUX_PR_SET_SECCOMP 22
 #define LINUX_SECCOMP_MODE_FILTER 2
@@ -500,6 +503,9 @@ static void sigsys(int sig, void* info, void* uc)
 	}
 	else
 		unix_syscall(mc, t);
+	// the signal mask the call left (sigprocmask and the like change it) is the one to return with, not the one
+	// saved at the trap
+	linux_syscall(0, 0, (long) ((char*) uc + UC_SIGMASK), 8, 0, 0, LINUX_NR_rt_sigprocmask);
 	set_tp(t->apple_tsd);
 }
 
@@ -558,7 +564,11 @@ static void report_faults(void)
 
 static bool trap_system_calls(void)
 {
-	struct linux_sigaction sa = { .handler = sigsys, .flags = LINUX_SA_SIGINFO };
+	// SA_NODEFER: the handler runs with the thread's own mask (an exec from inside it must not leave SIGSYS blocked
+	// in the new program, whose first system call would then kill it). And unblocked now, for a program started so.
+	struct linux_sigaction sa = { .handler = sigsys, .flags = LINUX_SA_SIGINFO | LINUX_SA_NODEFER };
+	unsigned long sigsys_bit = 1ul << (LINUX_SIGSYS - 1);
+	linux_syscall(1 /* SIG_UNBLOCK */, (long) &sigsys_bit, 0, 8, 0, 0, LINUX_NR_rt_sigprocmask);
 	long r = linux_syscall(LINUX_SIGSYS, (long) &sa, 0, 8, 0, 0, LINUX_NR_rt_sigaction);
 	if (r != 0)
 	{
