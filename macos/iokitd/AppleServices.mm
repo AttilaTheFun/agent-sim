@@ -46,9 +46,16 @@ public:
 				snprintf(word, sizeof(word), "%s0x%llx", i ? " " : "", (unsigned long long) arguments->scalarInput[i]);
 				scalars += word;
 			}
-			fprintf(stderr, "iokitd: %s (type %u) method %u: %u scalars in (%s), %u bytes in; %u scalars out, %u bytes out\n",
+			std::string bytes;
+			for (uint32_t i = 0; arguments->structureInput && i < arguments->structureInputSize && i < 256; i++)
+			{
+				char byte[4];
+				snprintf(byte, sizeof(byte), "%02x", ((const uint8_t*) arguments->structureInput)[i]);
+				bytes += byte;
+			}
+			fprintf(stderr, "iokitd: %s (type %u) method %u: %u scalars in (%s), %u bytes in [%s]; %u scalars out, %u bytes out\n",
 				m_name.c_str(), m_type, selector, arguments->scalarInputCount, scalars.c_str(),
-				arguments->structureInputSize, arguments->scalarOutputCount, arguments->structureOutputSize);
+				arguments->structureInputSize, bytes.c_str(), arguments->scalarOutputCount, arguments->structureOutputSize);
 		}
 		for (uint32_t i = 0; i < arguments->scalarOutputCount; i++)
 			arguments->scalarOutput[i] = 0;
@@ -430,18 +437,23 @@ struct SharedMemory
 //   5    the device's ID and two shared regions      265 the host's capabilities (292 bytes, AppleParavirt's own)
 //   7    a command queue (its number and ID)         16  a notification queue (shared: an IODataQueue) and its ID
 //   28   a command queue takes a notification queue  30  a queue's priority
+//   9    a resource and its memory                   6   a pair of IDs
+//   14   memory for a command buffer's lists
 // and the connection's traps (IOConnectTrap), which applehost sends as selector 0x10000 + the trap's index with the
 // trap's six arguments and the caller's Linux process ID as scalars; the answer's first scalar is what the trap
 // returns, and its bytes are records (argument index, length, then the bytes, padded to 8) to copy to where that
 // argument points:
 //   257  three addresses in the second shared region     260  a command queue is ready
-// The rest (resources, shared command memory, submitting) is taken and answered with zeroes for now.
+// The rest (submitting commands, shaders) is taken and answered with zeroes for now.
 class ParavirtGPUClient : public AppleUserClient
 {
 public:
 	ParavirtGPUClient(uint32_t type) : AppleUserClient("AppleParavirtGPU", type, 0, nullptr) {}
 
-	enum : uint32_t { kMemoryFirstRegion = 1, kMemorySecondRegion = 2, kMemoryNotificationQueues = 0x100 };
+	// (client memory types: the two regions; then a notification queue, a piece of memory for command lists, a
+	// further block of resources' slots, a resource's own memory, each by its number)
+	enum : uint32_t { kMemoryFirstRegion = 1, kMemorySecondRegion = 2, kMemoryNotificationQueues = 0x100, kMemoryShared = 0x400,
+		kMemorySlots = 0x800, kMemoryResources = 0x1000, kMemoryResourceLimit = 0xf000 };
 	enum : uint32_t { kTrapBase = 0x10000 };
 
 	void setNotificationPort(uint32_t type, mach_port_t port, uint64_t reference)
@@ -532,6 +544,53 @@ public:
 			if (arguments->scalarOutputCount >= 1)
 				arguments->scalarOutput[0] = arguments->scalarInputCount > 0 ? in[0] : 1;
 			break;
+		case 9:
+			// a resource (a texture's or a buffer's memory): what is asked is 112 bytes, or 224 for a texture with
+			// its description (the size in bytes at +0x48); the answer names its memory, mapped into the program, its
+			// slot in the device's shared region (0xc0 bytes that are the program's to write), its number and ID
+			if (room >= 88 && arguments->structureInput && arguments->structureInputSize >= 0x50)
+			{
+				uint64_t size = *(const uint64_t*) ((const uint8_t*) arguments->structureInput + 0x48);
+				uint64_t mapped = ((size ? size : 1) + 0x3fff) & ~0x3fffull;
+				uint32_t number = ++m_resources;
+				if (number >= kMemoryResourceLimit || !region(kMemoryResources + number, mapped))
+					return kIOReturnNoMemory;
+				uint64_t* words = (uint64_t*) out;
+				words[0] = m_resourceCursor;
+				m_resourceCursor += mapped;
+				words[1] = clientMemoryWord(kMemoryResources + number);
+				words[2] = resourceSlot(number);
+				words[4] = (uint64_t) number << 32;
+				words[5] = size;
+				words[6] = 0x08000000u | (uint32_t) (globalID() & 0xffffff);
+				words[7] = 0x1b0 + number;
+				words[10] = size;
+				if (words[2] == 0)
+					return kIOReturnNoMemory;
+			}
+			break;
+		case 6:
+			if (room >= 16)
+			{
+				uint32_t id = (uint32_t) (globalID() & 0xffffff);
+				uint64_t* words = (uint64_t*) out;
+				words[0] = 0x06000000u | id;
+				words[1] = 0x07000000u | id;
+			}
+			break;
+		case 14:
+			// memory shared with the kernel for a command buffer's lists (its size, then which kind)
+			if (room >= 16)
+			{
+				uint64_t size = ((arguments->scalarInputCount > 0 ? in[0] : 0x4000) + 0x3fff) & ~0x3fffull;
+				uint32_t number = ++m_sharedMemories;
+				if (number >= 0x400 || !region(kMemoryShared + number, size))
+					return kIOReturnNoMemory;
+				uint64_t* words = (uint64_t*) out;
+				words[0] = clientMemoryWord(kMemoryShared + number);
+				words[1] = size | ((uint64_t) number << 32);
+			}
+			break;
 		case kTrapBase + 257:
 		{
 			// three addresses in the second shared region (what is there is the program's own to write)
@@ -567,11 +626,24 @@ private:
 		return &(m_memory[type] = memory);
 	}
 
-	// IDs the kernel gives what it makes (queues, resources): one counter for the machine, 0x6_0000_0000 upwards
+	// IDs the kernel gives what it makes (queues, resources): one counter for the machine; what kind of thing it
+	// is goes in the byte above its 24 bits (6 a device or a queue, 8 a resource)
 	static uint64_t globalID()
 	{
-		static uint64_t last = 0x600000000ull;
+		static uint64_t last = 0x06001d00;
 		return ++last;
+	}
+
+	// A resource's slot: the first 255 are in the second region (0xc0 bytes each; what follows there, from 0xc000,
+	// is what trap 257 names), further ones in blocks of their own
+	uint64_t resourceSlot(uint32_t number)
+	{
+		if (number < 256)
+			return clientMemoryWord(kMemorySecondRegion, number * 0xc0);
+		uint32_t block = number / 256;
+		if (block >= 0x800 || !region(kMemorySlots + block, 0x10000))
+			return 0;
+		return clientMemoryWord(kMemorySlots + block, (number % 256) * 0xc0);
 	}
 
 	// The host's capabilities as a virtual Mac on Apple silicon reports them (selector 265): the limits and
@@ -581,7 +653,8 @@ private:
 
 	std::map<uint32_t, SharedMemory> m_memory;
 	std::map<uint64_t, mach_port_t> m_notificationPorts;
-	uint32_t m_commandQueues = 0, m_notificationQueues = 0;
+	uint32_t m_commandQueues = 0, m_notificationQueues = 0, m_resources = 0, m_sharedMemories = 0;
+	uint64_t m_resourceCursor = 0x114000;
 };
 
 const uint8_t ParavirtGPUClient::kHostCapabilities[292] = {
