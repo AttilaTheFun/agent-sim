@@ -183,6 +183,7 @@ static struct thread_entry* thread_entry(long tid, bool make)
 #define SYS_munmap 73
 #define SYS_setsid 147
 #define SYS___sysctl 202
+#define SYS_audit_session_self 428
 #define SYS_dup2 90
 #define SYS_mprotect 74
 #define SYS_madvise 75
@@ -593,6 +594,27 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		break;
 	case SYS_bsdthread_register:
 		ret = bsdthread_register(args);
+		break;
+	case SYS_audit_session_self:
+		// a send right to the process's audit session: launchd will not start without one. One port stands for the
+		// one session there is.
+		ret = bsd(nr, args);
+		if (ret == 0)
+		{
+			static uint32_t session;
+			if (!session && task_self_name)
+			{
+				uint32_t name = 0;
+				long allocate[9] = { task_self_name, 1 /* MACH_PORT_RIGHT_RECEIVE */, (long) &name };
+				if (mach(16, allocate) == 0 && name)
+				{
+					long insert[9] = { task_self_name, name, name, 20 /* MACH_MSG_TYPE_MAKE_SEND */ };
+					mach(21, insert);
+					session = name;
+				}
+			}
+			ret = session;
+		}
 		break;
 	case SYS_setsid:
 		// process 1 is made a session leader before it is started; launchd makes itself one and takes "you are one"
