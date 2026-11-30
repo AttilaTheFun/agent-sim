@@ -179,6 +179,7 @@ static struct thread_entry* thread_entry(long tid, bool make)
 #define SYS_msync 65
 #define SYS_vfork 66
 #define SYS_munmap 73
+#define SYS_dup2 90
 #define SYS_mprotect 74
 #define SYS_madvise 75
 #define SYS_crossarch_trap 38
@@ -539,6 +540,13 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		break;
 	case SYS_bsdthread_register:
 		ret = bsdthread_register(args);
+		break;
+	case SYS_dup2:
+		// onto itself: the descriptor, if it is one (Linux has only dup3, which refuses that)
+		if (args[0] == args[1])
+			ret = linux_syscall(args[0], 1 /* F_GETFD */, 0, 0, 0, 0, LINUX_NR_fcntl) >= 0 ? args[0] : -9 /* EBADF */;
+		else
+			ret = bsd(nr, args);
 		break;
 	case SYS_crossarch_trap:
 		ret = -78; // ENOSYS: not a translated process
