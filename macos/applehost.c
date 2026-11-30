@@ -796,6 +796,7 @@ static struct own_sysctl
 	{ "kern.bootobjectspath", "", 1 },
 	{ "kern.bootuuid", "", 1 },
 	{ "kern.dyld_flags", { 0 }, 4 },
+	{ "kern.hv_vmm_present", { 1 }, 4 }, // not on Apple's hardware (watchdogd then goes without its kernel driver)
 	{ "kern.initproc_spawned", { 0 }, 4 },
 	{ "kern.iossupportversion", "27.0", 5 },
 	{ "kern.minimalboot", { 0 }, 4 },
