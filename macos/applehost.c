@@ -264,6 +264,43 @@ static long mach(long nr, long* a)
 #define MACH_TRAP_vm_map 15
 #define MACH_TRAP_task_self 28
 static uint64_t low_cursor = LOW_START;
+static struct low_range
+{
+	uint64_t address, size;
+} low_ranges[1024]; // (for find_in_heap)
+static unsigned low_count;
+
+// A diagnostic: where a string is in the program's heap (the memory low_map gave it), with what surrounds it. Read
+// through /proc/self/mem, which answers an error for memory that is gone.
+static void find_in_heap(const char* pattern)
+{
+	long fd = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */);
+	if (fd < 0)
+		return;
+	static char chunk[0x10000 + 64];
+	size_t length = strlen(pattern);
+	unsigned count = low_count < sizeof(low_ranges) / sizeof(low_ranges[0]) ? low_count : sizeof(low_ranges) / sizeof(low_ranges[0]);
+	int found = 0;
+	for (unsigned i = 0; i < count && found < 12; i++)
+		for (uint64_t at = low_ranges[i].address; at < low_ranges[i].address + low_ranges[i].size && found < 12; at += 0x10000)
+		{
+			long n = linux_syscall(fd, (long) chunk, sizeof(chunk), (long) at, 0, 0, 67 /* pread64 */);
+			for (long j = 0; j + (long) length + 24 <= n && j < 0x10000; j++)
+				if (chunk[j] == pattern[0] && memcmp(chunk + j, pattern, length) == 0)
+				{
+					char text[49];
+					for (int k = 0; k < 48; k++)
+					{
+						char c = chunk[j + k];
+						text[k] = c >= 32 && c < 127 ? c : c == 0 ? '.' : '?';
+					}
+					text[48] = 0;
+					LOG("applehost:   heap 0x%llx: %s\n", at + j, text);
+					found++;
+				}
+		}
+	linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
+}
 
 static long low_map(uint64_t* address, uint64_t size, uint64_t mask, int prot)
 {
@@ -283,6 +320,9 @@ static long low_map(uint64_t* address, uint64_t size, uint64_t mask, int prot)
 		if (r == (long) candidate)
 		{
 			*address = candidate;
+			unsigned n = __atomic_fetch_add(&low_count, 1, __ATOMIC_RELAXED);
+			if (n < sizeof(low_ranges) / sizeof(low_ranges[0]))
+				low_ranges[n] = (struct low_range) { candidate, size };
 			return KERN_SUCCESS;
 		}
 		if (r > 0 || r < -4095)
@@ -777,6 +817,20 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				linux_syscall(log_fd, (long) mc->x[r], 512, 0, 0, 0, 64 /* write */);
 		}
 		LOG("\n");
+		static char pattern[128];
+		int fd = open("/private/var/db/applehost-find", O_RDONLY);
+		if (fd >= 0)
+		{
+			ssize_t n = read(fd, pattern, sizeof(pattern) - 1);
+			close(fd);
+			while (n > 0 && (pattern[n - 1] == '\n' || pattern[n - 1] == 0))
+				n--;
+			if (n > 0)
+			{
+				pattern[n] = 0;
+				find_in_heap(pattern);
+			}
+		}
 	}
 	long ret;
 	switch (nr)
