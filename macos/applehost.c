@@ -2602,9 +2602,12 @@ static void audit_tell(void)
 	long none[9] = { 0 };
 	uint32_t task = (uint32_t) mach(MACH_TRAP_task_self, none);
 	uint32_t reply_port = (uint32_t) mach(26 /* mach_reply_port */, none);
-	uint32_t message[24] = { 0x1513, 44, task, reply_port, 0, 3406 /* task_set_info */, 0, 1, 0x41554454, 1 };
+	// (the session, then the audit user: RunningBoard picks the launchd domain an application starts in by the
+	// asking process's audit user, and loginwindow's, which is none, is what names the login window's domain)
+	uint32_t message[24] = { 0x1513, 48, task, reply_port, 0, 3406 /* task_set_info */, 0, 1, 0x41554454, 2 };
 	memcpy(&message[10], audit_mine + 36, 4);
-	long send[9] = { (long) message, 3, 44, sizeof(message), reply_port, 0, 0, 0, 0 };
+	memcpy(&message[11], audit_mine, 4);
+	long send[9] = { (long) message, 3, 48, sizeof(message), reply_port, 0, 0, 0, 0 };
 	long r = mach(MACH_TRAP_mach_msg_overwrite, send);
 	if (verbose && (r != 0 || message[8] != 0))
 		LOG("applehost[%d]: the audit session was not taken: 0x%lx, 0x%x\n", trace_pid, r, message[8]);
