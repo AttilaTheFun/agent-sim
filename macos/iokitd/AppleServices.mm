@@ -584,6 +584,18 @@ public:
 					return kIOReturnNoMemory;
 				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
 				m_resourceInfo[number] = { *(const uint16_t*) (asked + 8), *(const uint16_t*) (asked + 10), size };
+				if (arguments->structureInputSize >= 0xb8 + 39)
+				{
+					// (a texture: after the family's 0xb4 bytes, the plugin's reference for it, the number its
+					// commands name it by, and its description, packed: a byte of the type and four flags, the pixel
+					// format (2 bytes), the usage (4), width, height, depth (4 each), mipmap levels, samples, array
+					// length (2 each), 2 and 8 bytes more, the four swizzle channels)
+					uint32_t reference = *(const uint32_t*) (asked + 0xb4);
+					m_textures[reference] = number;
+					if (getenv("IOKITD_TRACE"))
+						fprintf(stderr, "iokitd: GPU texture %u is resource %u: type %u, format %u, usage 0x%x, %u by %u\n", reference, number, asked[0xb8] & 0xf,
+							*(const uint16_t*) (asked + 0xb9), *(const uint32_t*) (asked + 0xbb), *(const uint32_t*) (asked + 0xbf), *(const uint32_t*) (asked + 0xc3));
+				}
 				uint64_t* words = (uint64_t*) out;
 				words[0] = m_resourceCursor;
 				m_resourceCursor += mapped;
@@ -744,16 +756,18 @@ private:
 	}
 
 	// A render pass begins (command 0x1a, 584 bytes: MTLRenderPassDescriptor as the plugin packs it). Its eight
-	// color attachments are 0x3c bytes each from +0x4c: the texture's resource number, ..., at +0x14 the load action
+	// color attachments are 0x3c bytes each from +0x4c: the texture's reference, ..., at +0x14 the load action
 	// (low half; 2 is clear) and the store action (high half), at +0x1c the clear color, four doubles.
 	void renderPass(const uint8_t* descriptor)
 	{
 		for (int i = 0; i < 8; i++)
 		{
 			const uint8_t* attachment = descriptor + 0x4c + i * 0x3c;
-			uint32_t texture = *(const uint32_t*) attachment, actions = *(const uint32_t*) (attachment + 0x14);
-			if (texture == 0 || (actions & 0xffff) != 2)
+			uint32_t reference = *(const uint32_t*) attachment, actions = *(const uint32_t*) (attachment + 0x14);
+			auto named = m_textures.find(reference);
+			if (reference == 0 || (actions & 0xffff) != 2 || named == m_textures.end())
 				continue;
+			uint32_t texture = named->second;
 			double color[4];
 			memcpy(color, attachment + 0x1c, sizeof(color));
 			auto memory = m_memory.find(kMemoryResources + texture);
@@ -862,6 +876,7 @@ private:
 	std::map<uint32_t, uint32_t> m_queueNotifications;
 	struct ResourceInfo { uint16_t width, height; uint64_t size; };
 	std::map<uint32_t, ResourceInfo> m_resourceInfo;
+	std::map<uint32_t, uint32_t> m_textures; // the plugin's reference for a texture -> its resource
 	uint32_t m_commandQueues = 0, m_notificationQueues = 0, m_resources = 0, m_sharedMemories = 0;
 	uint64_t m_resourceCursor = 0x114000;
 };
