@@ -778,7 +778,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			mc->x[1] = 0;
 		break;
 	default:
-		if (keep_stderr && (nr == 367 || nr == 368 || nr == 374 || nr == 375))
+		if (keep_stderr && (nr == 244 || nr == 367 || nr == 368 || nr == 374 || nr == 375))
 		{
 			// tracing process 1, whose stderr is /dev/null: what the emulation says while it runs these (it says why
 			// before it gives up) goes to the trace
