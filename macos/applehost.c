@@ -856,7 +856,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	if (verbose && !trace_terse)
 	{
 		// the calls whose first (or, for the -at ones, second) argument is a path, and what is written
-		static const short path_first[] = { 5, 10, 12, 15, 16, 33, 34, 56, 57, 58, 59, 132, 136, 137, 188, 190, 220, 221, 338, 340, 344, 345, 398, 0 };
+		static const short path_first[] = { 5, 10, 12, 15, 16, 33, 34, 56, 57, 58, 59, 132, 136, 137, 188, 190, 220, 221, 338, 340, 345, 398, 0 };
 		static const short path_second[] = { 463, 464, 466, 469, 470, 472, 473, 475, 476, 0 };
 		const char* path = NULL;
 		for (int i = 0; path_first[i]; i++)
