@@ -137,6 +137,7 @@ static bool verbose;
 static int log_fd = 2; // the process's stderr as it was at exec: Apple's code may point 2 elsewhere (dyld does, for process 1)
 #define LOG(...) _simple_dprintf(log_fd, __VA_ARGS__)
 static uint64_t cache_base, cache_size;
+static char os_build[32]; // the root's ProductBuildVersion
 
 static inline uint64_t get_tp(void)
 {
@@ -178,7 +179,10 @@ static struct thread_entry* thread_entry(long tid, bool make)
 #define SYS_pipe 42
 #define SYS_msync 65
 #define SYS_vfork 66
+#define SYS_getpid 20
 #define SYS_munmap 73
+#define SYS_setsid 147
+#define SYS___sysctl 202
 #define SYS_dup2 90
 #define SYS_mprotect 74
 #define SYS_madvise 75
@@ -567,6 +571,33 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		break;
 	case SYS_bsdthread_register:
 		ret = bsdthread_register(args);
+		break;
+	case SYS_setsid:
+		// process 1 is made a session leader before it is started; launchd makes itself one and takes "you are one"
+		// for a fatal error
+		ret = bsd(nr, args);
+		if (ret == -1 /* EPERM */)
+		{
+			long none[9] = { 0 };
+			long pid = bsd(SYS_getpid, none);
+			if (pid == 1)
+				ret = pid;
+		}
+		break;
+	case SYS___sysctl:
+		// kern.osversion: the build of the root's own system (the emulation names the one Darling was made for)
+		if (os_build[0] && args[1] == 2 && args[0] && ((const int*) args[0])[0] == 1 && ((const int*) args[0])[1] == 65)
+		{
+			size_t need = strlen(os_build) + 1;
+			size_t* length = (size_t*) args[3];
+			if (args[2] && length && *length >= need)
+				memcpy((void*) args[2], os_build, need);
+			if (length)
+				*length = need;
+			ret = 0;
+		}
+		else
+			ret = bsd(nr, args);
 		break;
 	case SYS_dup2:
 		// onto itself: the descriptor, if it is one (Linux has only dup3, which refuses that)
@@ -1285,6 +1316,18 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	{
 		LOG("applehost: cannot map the dyld cache of " BAKED "\n");
 		return 71;
+	}
+	{
+		static char plist[4096];
+		int fd = open("/System/Library/CoreServices/SystemVersion.plist", O_RDONLY);
+		ssize_t n = fd >= 0 ? read(fd, plist, sizeof(plist) - 1) : -1;
+		if (fd >= 0)
+			close(fd);
+		const char* key = n > 0 ? strstr(plist, "<key>ProductBuildVersion</key>") : NULL;
+		const char* value = key ? strstr(key, "<string>") : NULL;
+		if (value)
+			for (int i = 0; i < 30 && value[8 + i] && value[8 + i] != '<'; i++)
+				os_build[i] = value[8 + i];
 	}
 	uint64_t program = 0, dyld = 0, entry = 0, unused = 0;
 	if (!map_image(path, MH_EXECUTE, 0, &program, &unused))
