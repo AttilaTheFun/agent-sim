@@ -233,6 +233,42 @@ void registerAppleServices(ServiceRegistry* registry)
 			level = parent;  // back beside the volume
 	}
 
+	// The display of a virtual Mac, as its IORegistry has it (VirtualMac2,1: what hw.model and hw.target say this
+	// machine is): AppleParavirtGPU, the accelerator, and below it AppleParavirtDisplay, which WindowServer drives
+	// through IOMobileFramebuffer connections. For now both are only there, with the properties a real one shows and
+	// connections that take any call: what WindowServer asks of them is in iokitd's trace.
+	static AppleService* gpu = new AppleService("AppleParavirtGPU", @{
+		@"IOClass": @"AppleParavirtGPU",
+		@"IOMatchCategory": @"IOAccelerator",
+		@"IONameMatch": @"paravirtualizedgraphics,gpu",
+		@"IONameMatched": @"paravirtualizedgraphics,gpu",
+		@"MetalPluginName": @"AppleParavirtGPUMetalIOGPUFamily",
+		@"MetalPluginClassName": @"AppleParavirtDevice",
+		@"DisplayPortCount": @1,
+		@"SurfaceList": @[],
+	});
+	gpu->superclass = "IOAccelerator";
+	registry->registerService(gpu);
+	gpu->registerInPlane(kIOServicePlane, "AppleParavirtGPU", IORegistryEntry::root());
+	static AppleService* display = new AppleService("AppleParavirtDisplay", @{
+		@"IOClass": @"AppleParavirtDisplay",
+		@"IOMFBUUID": @"2A4B2516-7950-4A60-8EA3-FEC89F478A9C",
+		@"DisplayWidth": @1920,
+		@"DisplayHeight": @1200,
+		@"external": @YES,
+		@"CursorPlane": @1,
+		@"DPTimingModeId": @1000,
+		@"Transport": @{ @"Upstream": @"Other", @"Downstream": @"Other" },
+		@"ParavirtDisplayPrefs": @{ @"scaleFactor": @1, @"configEpoch": @0 },
+		@"IOMFBScalingLimits": @{ @"RGBLayer_MaxScale": @4, @"RGBLayer_MinScaleFraction": @4 },
+		@"IOMFBMaxSrcPixels": @{ @"MaxSrcBufferWidth": @16384, @"MaxSrcRectWidth": @16384, @"MaxSrcRectTotal": @0,
+			@"IOMFBMaxCompressedSizeInBytes": @0, @"MaxSrcBufferHeight": @16384 },
+		@"IOMFB Debug Info": @{},
+	});
+	display->superclass = "IOMobileFramebuffer";
+	registry->registerService(display);
+	display->registerInPlane(kIOServicePlane, "AppleParavirtDisplay", gpu);
+
 	// Stand-ins by name (IOKITD_STAND_INS, separated by commas): services that only have to be there, each with a
 	// connection that takes every call. The list is the LaunchDaemon's (macos/make-root.sh), with the reason for each.
 	const char* names = getenv("IOKITD_STAND_INS");
