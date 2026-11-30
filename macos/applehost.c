@@ -1181,14 +1181,51 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		break;
 	case 54: // ioctl
 		ret = bsd(nr, args);
-		if (ret < 0 && ((uint64_t) args[1] >> 8 & 0xff) == 'e')
+		if (ret < 0 && (((uint64_t) args[1] >> 8 & 0xff) == 'e' || ((uint64_t) args[1] >> 8 & 0xff) == 's'))
 		{
-			// its filter and the like (SIOCSKEVFILT, SIOCGKEVID...): taken
+			// its filter and the like (SIOCSKEVFILT, SIOCGKEVID...; the fsevents device's settings): taken
+			bool ours = false;
 			for (int i = 0; i < 8 && i < event_socket_count; i++)
 				if (event_sockets[i] == (int) args[0])
-					ret = 0;
+					ours = true;
+			if (ours)
+				ret = 0;
+			// FSEVENTS_CLONE ('s', 1): a descriptor of the watcher's own, written where its argument says
+			// (struct fsevent_clone_args: event_list, num_events, event_queue_depth, fd)
+			if (ours && ((uint64_t) args[1] >> 8 & 0xff) == 's' && (args[1] & 0xff) == 1 && args[2])
+			{
+				int32_t* fd_out = *(int32_t**) (args[2] + 16);
+				long unix_datagram[9] = { 1, 2, 0 };
+				long fd = bsd(97, unix_datagram);
+				if (fd >= 0 && fd_out)
+				{
+					event_sockets[__atomic_fetch_add(&event_socket_count, 1, __ATOMIC_RELAXED) % 8] = (int) fd;
+					*fd_out = (int32_t) fd;
+				}
+				else
+					ret = -24; // EMFILE
+			}
 		}
 		break;
+	case 5:   // open
+	case 398: // open_nocancel
+	case 463: // openat
+	case 464: // openat_nocancel
+	{
+		// /dev/fsevents (the kernel's feed of file system changes, which coreservicesd and fseventsd open and stop
+		// without): a descriptor on which nothing ever arrives. No changes are reported here yet.
+		const char* path = (const char*) (nr == 463 || nr == 464 ? args[1] : args[0]);
+		if (path && strcmp(path, "/dev/fsevents") == 0)
+		{
+			long unix_datagram[9] = { 1, 2, 0 };
+			ret = bsd(97, unix_datagram);
+			if (ret >= 0)
+				event_sockets[__atomic_fetch_add(&event_socket_count, 1, __ATOMIC_RELAXED) % 8] = (int) ret;
+		}
+		else
+			ret = bsd(nr, args);
+		break;
+	}
 	case 345: // statfs64
 	case 346: // fstatfs64
 	case 347: // getfsstat64
