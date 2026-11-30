@@ -145,6 +145,21 @@ open(p, "w").write(s)
 PY
 # mldr: a program of Apple's macOS (an arm64e slice, in a root with a baked cache) is started as applehost, which
 # serves it. Its DYLD_ variables are hidden from Darling's dyld, which loads applehost from Darling's own tree.
+python3 - "$D/src/startup/mldr/mldr.c" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+m = re.search(r"static void host_apple_program\(struct load_results\* lr\)\n\{.*?\n\}\n", s, re.S)
+if m and "nenv" in m.group(0):
+    s = s[:m.start()] + """static void host_apple_program(struct load_results* lr)
+{
+	for (size_t i = 0; i < lr->envc; i++)
+		if (strncmp(lr->envp[i], "DYLD_", 5) == 0)
+			lr->envp[i][0] = 'd';
+}
+""" + s[m.end():]
+    open(p, "w").write(s)
+PY
 grep -q apple_userland_program "$D/src/startup/mldr/mldr.c" || python3 - "$D/src/startup/mldr/mldr.c" <<'PY'
 import sys
 p = sys.argv[1]
@@ -202,26 +217,13 @@ static bool apple_userland_program(const char* path)
 	}
 }
 
+// Its DYLD_ variables are for Apple's dyld, not for Darling's (which loads applehost): out of Darling's dyld's sight,
+// in place (the strings' lengths and places stay: the stack is built from them as they lie). applehost puts them back.
 static void host_apple_program(struct load_results* lr)
 {
-	char** nenv = malloc((lr->envc + 2) * sizeof(char*));
-	size_t k = 0;
 	for (size_t i = 0; i < lr->envc; i++)
-	{
 		if (strncmp(lr->envp[i], "DYLD_", 5) == 0)
-		{
-			char* hidden = malloc(strlen(lr->envp[i]) + sizeof("APPLEHOST_"));
-			strcpy(hidden, "APPLEHOST_");
-			strcat(hidden, lr->envp[i]);
-			nenv[k++] = hidden;
-		}
-		else
-			nenv[k++] = lr->envp[i];
-	}
-	nenv[k++] = "DYLD_ROOT_PATH=/Volumes/SystemRoot" INSTALL_PREFIX "/libexec/darling";
-	nenv[k] = NULL;
-	lr->envp = nenv;
-	lr->envc = k;
+			lr->envp[i][0] = 'd';
 }
 #endif
 

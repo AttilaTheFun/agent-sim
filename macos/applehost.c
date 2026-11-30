@@ -1136,12 +1136,12 @@ static long exec_stack(uint64_t* sp, uint64_t program)
 	for (long i = 0; i <= argc; i++)
 		*p++ = (uint64_t) argv[i];
 	// the environment as the program was given it: mldr hid its DYLD_ variables from Darling's dyld (which loaded
-	// this program) under a prefix, and pointed that dyld at Darling's own tree
+	// this program) by their first letter
 	for (long i = 0; i < envc; i++)
 	{
-		if (strncmp(envp[i], "DYLD_ROOT_PATH=/Volumes/SystemRoot/", 35) == 0)
-			continue;
-		*p++ = (uint64_t) (strncmp(envp[i], "APPLEHOST_DYLD_", 15) == 0 ? envp[i] + 10 : envp[i]);
+		if (strncmp(envp[i], "dYLD_", 5) == 0)
+			((char*) envp[i])[0] = 'D';
+		*p++ = (uint64_t) envp[i];
 	}
 	*p++ = 0;
 	for (long i = 0; i < applec; i++)
