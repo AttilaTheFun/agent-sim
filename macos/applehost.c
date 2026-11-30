@@ -286,6 +286,8 @@ static uint64_t low_cursor = LOW_START;
 // does the move, and goes on.
 static uint64_t probe_address;
 static uint32_t probe_instruction;
+static struct { int reg; long off1, off2; } probe_fields[8]; // lines "reg off [off]": the string at *(x[reg] + off) (or *(*(x[reg] + off) + off))
+static int probe_field_count;
 static char watch_pattern[128];
 static uint64_t watch_at[16]; // where the watched string was last found
 static int watch_found;
@@ -1203,6 +1205,18 @@ static void sigsys(int sig, void* info, void* uc)
 			if (printable >= 4 && text[printable] == 0)
 				LOG("applehost[%d]: probe: x%d -> \"%s\"\n", trace_pid, r, text);
 		}
+		for (int i = 0; i < probe_field_count && mem >= 0; i++)
+		{
+			uint64_t pointer = 0;
+			char text[81] = { 0 };
+			long n = linux_syscall(mem, (long) &pointer, 8, (long) (mc->x[probe_fields[i].reg] + probe_fields[i].off1), 0, 0, 67);
+			if (n == 8 && probe_fields[i].off2 >= 0)
+				n = linux_syscall(mem, (long) &pointer, 8, (long) (pointer + probe_fields[i].off2), 0, 0, 67);
+			if (n == 8 && pointer)
+				linux_syscall(mem, (long) text, 80, (long) pointer, 0, 0, 67);
+			LOG("applehost[%d]: probe: [x%d + 0x%lx]%s = 0x%llx \"%s\"\n", trace_pid, probe_fields[i].reg, probe_fields[i].off1,
+				probe_fields[i].off2 >= 0 ? " ->" : "", pointer, text);
+		}
 		if (mem >= 0)
 			linux_syscall(mem, 0, 0, 0, 0, 0, 57);
 		// the instruction that was there: mov xD, xS
@@ -1926,7 +1940,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		return 71;
 	}
 	{
-		char text[32] = { 0 };
+		char text[160] = { 0 };
 		int fd = verbose ? open("/private/var/db/applehost-probe", O_RDONLY) : -1;
 		if (fd >= 0)
 		{
@@ -1934,6 +1948,16 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 			close(fd);
 			const char* p = text;
 			uint64_t address = hex(&p);
+			while (*p == '\n' && probe_field_count < 8)
+			{
+				p++;
+				if (!*p)
+					break;
+				probe_fields[probe_field_count].reg = (int) hex(&p);
+				probe_fields[probe_field_count].off1 = (long) hex(&p);
+				probe_fields[probe_field_count].off2 = *p == ' ' ? (long) hex(&p) : -1;
+				probe_field_count++;
+			}
 			uint32_t* instruction = (uint32_t*) address;
 			uint64_t page = address & ~0x3fffull;
 			if (address && mprotect((void*) page, 0x4000, PROT_READ | PROT_WRITE) == 0)
