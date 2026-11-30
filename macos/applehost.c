@@ -155,6 +155,7 @@ static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 static uint32_t big32(const uint8_t* p);
 static void program_uuid(int pid, uint8_t* uuid);
+static uint64_t program_offset(int pid);
 extern unsigned char* CC_SHA1(const void* data, uint32_t length, unsigned char* digest);
 extern unsigned char* CC_SHA256(const void* data, uint32_t length, unsigned char* digest);
 
@@ -1634,6 +1635,16 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			}
 			__atomic_clear(&taken, __ATOMIC_RELEASE);
 		}
+		if (args[1] == 6 && args[2] && (uint64_t) args[3] >= 8)
+		{
+			// (operation 6, where in its file the running program starts: the arm64e slice of a file of several.
+			// Security makes the caller's code object from it: authd, for everyone who connects.)
+			const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
+			uint64_t offset = program_offset(args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid());
+			memcpy((void*) args[2], &offset, 8);
+			ret = 0;
+			break;
+		}
 		if (args[1] == 0 && args[2] && (uint64_t) args[3] >= 4)
 		{
 			// (operation 0, the signature's state: valid, signed, and the system's own, as everything here is)
@@ -1873,7 +1884,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			ret = 0;
 		}
 		else
+		{
 			ret = bsd(nr, args);
+			if (ret < 0 && verbose && args[0] && args[1] >= 2 && ((const int*) args[0])[0] != 0)
+				LOG("applehost[%d]: sysctl { %d, %d, %d } (%ld numbers) = %ld\n", trace_pid, ((const int*) args[0])[0],
+					((const int*) args[0])[1], args[1] >= 3 ? ((const int*) args[0])[2] : 0, args[1], ret);
+		}
 		break;
 	case SYS_dup2:
 		// onto itself: the descriptor, if it is one (Linux has only dup3, which refuses that)
@@ -2887,14 +2903,9 @@ static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_
 // programs carry a second part for newer processors, arm64e.x1; the emulation answered that one's, logd filed the
 // program's log strings under it, and `log show` then put together messages out of the wrong strings.) Left as it
 // is when the file cannot be read.
-static void program_uuid(int pid, uint8_t* uuid)
+// Where the slice that runs here (arm64e) starts in a program's file: 0 in a file of one
+static uint64_t slice_offset(int fd)
 {
-	char path[1024];
-	if (!program_of(pid ? pid : (int) getpid(), path, sizeof(path)))
-		return;
-	int fd = open(path, O_RDONLY);
-	if (fd < 0)
-		return;
 	uint64_t base = 0;
 	uint8_t head[1024];
 	if (pread(fd, head, sizeof(head), 0) >= 32 && big32(head) == 0xcafebabe)
@@ -2907,6 +2918,31 @@ static void program_uuid(int pid, uint8_t* uuid)
 				base = big32(arch + 8);
 		}
 	}
+	return base;
+}
+
+static uint64_t program_offset(int pid)
+{
+	char path[1024];
+	if (!program_of(pid, path, sizeof(path)))
+		return 0;
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return 0;
+	uint64_t base = slice_offset(fd);
+	close(fd);
+	return base;
+}
+
+static void program_uuid(int pid, uint8_t* uuid)
+{
+	char path[1024];
+	if (!program_of(pid ? pid : (int) getpid(), path, sizeof(path)))
+		return;
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return;
+	uint64_t base = slice_offset(fd);
 	struct mach_header_64 mh;
 	static uint8_t commands[0x8000];
 	static char held;
