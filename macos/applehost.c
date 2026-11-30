@@ -337,6 +337,28 @@ static long mach_msg2(long* a)
 	}
 	if ((options & 3) == 3 && !(options & MACH64_MSG_VECTOR) && data && mach_vm_map_request((uint32_t*) data, id, remote, local, send_size))
 		return 0;
+	// Requests whose form changed since the XNU that darlingserver holds: sent in the form it knows
+	if ((options & 3) == 3 && !(options & MACH64_MSG_VECTOR) && data && id == 3403 && send_size == 64 && ((const uint32_t*) data)[6] == 3)
+	{
+		// mach_ports_register: three port descriptors now; an out-of-line array of ports and its count then
+		uint32_t* message = (uint32_t*) data;
+		uint32_t ports[3] = { message[7], message[10], message[13] };
+		uint32_t old[40] = { bits, 56, remote, local, voucher, id, 1 };
+		uint64_t array = (uint64_t) ports;
+		memcpy(&old[7], &array, 8);
+		old[9] = (2u << 24) | ((message[9] >> 16 & 0xff) << 16); // an array of ports, of the rights the descriptors named
+		old[10] = 3;
+		old[11] = 0;
+		old[12] = 1; // the NDR record
+		old[13] = 3;
+		long old_args[9] = { (long) old, (long) (uint32_t) options, 56, sizeof(old), rcv_name, (long) timeout, priority, 0, 0 };
+		long r = mach(MACH_TRAP_mach_msg_overwrite, old_args);
+		if (r == 0)
+			memcpy(message, old, old[1] < rcv_size ? old[1] : rcv_size);
+		if (verbose)
+			LOG("applehost: mach_msg2: mach_ports_register (0x%x, 0x%x, 0x%x) = %ld, %d\n", ports[0], ports[1], ports[2], r, (int) old[8]);
+		return r;
+	}
 	long args[9] = { (long) data, (long) (uint32_t) options, send_size, rcv_size, rcv_name, (long) timeout, priority, (long) rcv_addr, 0 };
 	if (verbose)
 		LOG("applehost: mach_msg2: options 0x%llx, id %u to 0x%x (reply to 0x%x), %u bytes, receive %u bytes on 0x%x\n", options, id,
