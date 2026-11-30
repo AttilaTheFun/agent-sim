@@ -1502,6 +1502,16 @@ static void sigsys(int sig, void* info, void* uc)
 		// semaphore_timedwait_trap, semaphore_timedwait_signal_trap: the time is two 32-bit numbers, in registers whose
 		// upper halves hold what the caller left there (Apple's libdispatch: the other half of its mach_timespec_t).
 		// Taken as 64 bits, the wait is over at once ("timed out"), and whatever waits with a timeout spins.
+		// mach_port_construct: MPO_TG_BLOCK_TRACKING (0x200: a thread group is told when the port's receiver blocks;
+		// WindowServer's session ports ask for it) is not an option of darlingserver's XNU, which refuses the whole
+		// call for it. There are no thread groups here: left out.
+		uint64_t construct_options[4];
+		if (-nr == 24 && args[1] && (((const uint32_t*) args[1])[0] & 0x200))
+		{
+			memcpy(construct_options, (const void*) args[1], sizeof(construct_options));
+			((uint32_t*) construct_options)[0] &= ~0x200u;
+			args[1] = (long) construct_options;
+		}
 		if (-nr == 38)
 		{
 			args[1] = (uint32_t) args[1];
