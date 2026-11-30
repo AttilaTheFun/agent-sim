@@ -2738,6 +2738,14 @@ static long audit_spawn(long nr, long* args)
 				session = audit_session_of((uint32_t) actions[2 + 6 * i + k]);
 	}
 	const char* const* environment = (const char* const*) args[4];
+	if (verbose)
+	{
+		const char* const* arguments = (const char* const*) args[3];
+		LOG("applehost[%d]: posix_spawn \"%s\" (\"%s\"), flags 0x%x, %d bytes of port actions, session %d\n", trace_pid,
+			(const char*) args[1], arguments && arguments[0] && arguments[1] ? arguments[1] : "",
+			description && description[0] >= 2 && description[1] ? *(const uint16_t*) description[1] : 0,
+			description ? (int) description[4] : 0, session);
+	}
 	if (!session || !environment)
 		return bsd(nr, args);
 	const char* with[1024];
