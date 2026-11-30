@@ -1100,6 +1100,11 @@ static struct own_sysctl
 	{ "kern.initproc_spawned", { 0 }, 4 },
 	{ "kern.iossupportversion", "27.0", 5 },
 	{ "kern.minimalboot", { 0 }, 4 },
+	// the root's own version (set from its SystemVersion.plist when a program starts; the emulation names the
+	// macOS Darling was made for). What `if #available` asks: with an old answer SwiftUI's controlActiveState
+	// setter calls itself until the stack ends (SecurityAgent, as it made the login window).
+	{ "kern.osproductversion", "27.0", 5 },
+	{ "kern.osproductversioncompat", "10.16", 6 },
 	{ "kern.osreleasetype", "User", 5 },
 	// (512 and 64, XNU's own: opendirectoryd lets half the first in at once, and with no answer lets none in)
 	{ "kern.wq_max_threads", { 0, 2 }, 4 },
@@ -3450,6 +3455,17 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 		if (value)
 			for (int i = 0; i < 30 && value[8 + i] && value[8 + i] != '<'; i++)
 				os_build[i] = value[8 + i];
+		key = n > 0 ? strstr(plist, "<key>ProductVersion</key>") : NULL;
+		value = key ? strstr(key, "<string>") : NULL;
+		int version = own_sysctl_index("kern.osproductversion", 21);
+		if (value && version >= 0)
+		{
+			int i = 0;
+			for (; i < 30 && value[8 + i] && value[8 + i] != '<'; i++)
+				own_sysctls[version].value[i] = value[8 + i];
+			own_sysctls[version].value[i] = 0;
+			own_sysctls[version].length = i + 1;
+		}
 	}
 	uint64_t program = 0, dyld = 0, entry = 0, unused = 0;
 	if (!map_image(path, MH_EXECUTE, 0, &program, &unused))
