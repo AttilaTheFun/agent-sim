@@ -1246,9 +1246,47 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			ret = bsd(nr, args);
 		break;
 	}
+	case 347: // getfsstat64(buffer, size, flags)
+	{
+		// The mount table as a Mac has it: the root first, and without the host's own mounts, which the emulation
+		// lists where the container sees them (below /Volumes/SystemRoot: its disks, /proc, /sys, cgroups...).
+		// DiskArbitration and CarbonCore take every entry for a volume to describe.
+		enum { MOST = 48, ENTRY = 2168 };
+		char* all = mmap(NULL, MOST * ENTRY, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (all == MAP_FAILED)
+		{
+			ret = -12;
+			break;
+		}
+		long all_args[9] = { (long) all, MOST * ENTRY, args[2] };
+		long count = bsd(nr, all_args);
+		char* out = (char*) args[0];
+		long room = out ? args[1] / ENTRY : 0, kept = 0;
+		for (int pass = 0; pass < 2 && count > 0; pass++)
+			for (long i = 0; i < count; i++)
+			{
+				char* fs = all + i * ENTRY; // struct statfs64: f_fstypename at 72, f_mntonname at 88, f_mntfromname at 1112
+				bool root = strcmp(fs + 88, "/") == 0;
+				if (root != (pass == 0) || strncmp(fs + 88, "/Volumes/SystemRoot", 19) == 0)
+					continue;
+				if (strcmp(fs + 1112, "/dev/overlay") == 0 || strcmp(fs + 1112, "overlay") == 0 || strcmp(fs + 72, "overlay") == 0)
+				{
+					memset(fs + 1112, 0, 1024);
+					strcpy(fs + 1112, "/dev/disk3s1s1");
+					memset(fs + 72, 0, 16);
+					strcpy(fs + 72, "apfs");
+				}
+				if (out && kept < room)
+					memcpy(out + kept * ENTRY, fs, ENTRY);
+				if (!out || kept < room)
+					kept++;
+			}
+		ret = count < 0 ? count : kept;
+		munmap(all, MOST * ENTRY);
+		break;
+	}
 	case 345: // statfs64
 	case 346: // fstatfs64
-	case 347: // getfsstat64
 	{
 		// What the root is mounted from: the overlay Darling makes it of ("/dev/overlay", an "overlay" file system),
 		// which no disk of IOKit's is. As on a Mac: an APFS snapshot, /dev/disk3s1s1 (iokitd publishes that disk);
