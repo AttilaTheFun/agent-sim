@@ -754,11 +754,6 @@ public:
 					hostPrivateTexture(*(const uint32_t*) (asked + 12), asked + 0x10);
 			}
 			break;
-		case 258:
-			// (a texture is let go: its reference)
-			if (arguments->structureInput && arguments->structureInputSize >= 4)
-				hostForgetTexture(*(const uint32_t*) arguments->structureInput);
-			break;
 		case 261:
 			// A texture over a buffer's memory (MTLBuffer's newTextureWithDescriptor:offset:bytesPerRow:): a number
 			// for it, its reference, the operation that makes it (0x37) and its size, the reference again, the
@@ -971,7 +966,8 @@ private:
 
 	// A texture's reference is given out again once the texture is gone, and what the host kept under it (a
 	// surface's memory to copy a drawing back into, say) is then another texture's: the host forgets the old one
-	// before a new one takes the reference, and when the program lets a texture go (method 258).
+	// before a new one takes the reference. (Method 258, which names a texture, is not its end: the texture is
+	// drawn into afterwards.)
 	void hostForgetTexture(uint32_t reference)
 	{
 		MetalHost* to = host();
