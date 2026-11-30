@@ -177,6 +177,9 @@ static long mach(long nr, long* a)
 
 // mach_msg2_trap (macOS 13's mach_msg): the message's header travels in registers and the options are 64 bits wide.
 // Darling's emulation has the trap it replaced, mach_msg_overwrite_trap, which reads the header from the message.
+#define MACH_TRAP_vm_deallocate 12
+#define MACH_TRAP_vm_protect 14
+#define HOST_PAGE 0x1000ull
 #define MACH_TRAP_mach_msg_overwrite 32
 #define MACH_TRAP_mach_msg2 47
 #define MACH64_SEND_MSG 1ull
@@ -378,6 +381,14 @@ static void sigsys(int sig, void* info, void* uc)
 		memcpy(args, &mc->x[0], 9 * sizeof(long));
 		if (verbose)
 			LOG("applehost: mach %d (%lx, %lx, %lx, %lx)\n", -nr, args[0], args[1], args[2], args[3]);
+		if (-nr == MACH_TRAP_vm_deallocate || -nr == MACH_TRAP_vm_protect)
+		{
+			// XNU takes any range and acts on the pages it touches (Apple's malloc trims its regions by unaligned
+			// amounts); the emulation wants whole pages
+			uint64_t start = args[1] & ~(HOST_PAGE - 1), end = (args[1] + args[2] + HOST_PAGE - 1) & ~(HOST_PAGE - 1);
+			args[1] = start;
+			args[2] = end - start;
+		}
 		mc->x[0] = -nr == MACH_TRAP_mach_msg2 ? mach_msg2(args) : mach(-nr, args);
 		if (verbose)
 			LOG("applehost: mach %d = %llx\n", -nr, mc->x[0]);
