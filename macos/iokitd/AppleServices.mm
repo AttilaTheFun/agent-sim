@@ -35,11 +35,18 @@ public:
 	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments* arguments) override
 	{
 		if (getenv("IOKITD_TRACE"))
-			fprintf(stderr, "iokitd: %s (type %u) method %u: %u scalars in (0x%llx 0x%llx), %u bytes in; %u scalars out, %u bytes out\n",
-				m_name.c_str(), m_type, selector, arguments->scalarInputCount,
-				arguments->scalarInputCount > 0 ? (unsigned long long) arguments->scalarInput[0] : 0,
-				arguments->scalarInputCount > 1 ? (unsigned long long) arguments->scalarInput[1] : 0,
+		{
+			std::string scalars;
+			for (uint32_t i = 0; i < arguments->scalarInputCount && i < 8; i++)
+			{
+				char word[32];
+				snprintf(word, sizeof(word), "%s0x%llx", i ? " " : "", (unsigned long long) arguments->scalarInput[i]);
+				scalars += word;
+			}
+			fprintf(stderr, "iokitd: %s (type %u) method %u: %u scalars in (%s), %u bytes in; %u scalars out, %u bytes out\n",
+				m_name.c_str(), m_type, selector, arguments->scalarInputCount, scalars.c_str(),
 				arguments->structureInputSize, arguments->scalarOutputCount, arguments->structureOutputSize);
+		}
 		for (uint32_t i = 0; i < arguments->scalarOutputCount; i++)
 			arguments->scalarOutput[i] = 0;
 		if (arguments->structureOutput && arguments->structureOutputSize)
@@ -310,6 +317,19 @@ class ParavirtDisplayClient : public AppleUserClient
 public:
 	ParavirtDisplayClient(uint32_t type) : AppleUserClient("AppleParavirtDisplay", type, 0, nullptr) {}
 
+	// IOConnectSetNotificationPort: the port the display's notifications of one type go to
+	void setNotificationPort(uint32_t type, mach_port_t port, uint64_t reference)
+	{
+		if (type < sizeof(m_ports) / sizeof(m_ports[0]))
+		{
+			m_ports[type] = port;
+			m_references[type] = reference;
+		}
+	}
+
+	mach_port_t m_ports[16] = {};
+	uint64_t m_references[16] = {};
+
 	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments* arguments) override
 	{
 		IOReturn result = AppleUserClient::externalMethod(selector, arguments);
@@ -362,6 +382,21 @@ public:
 		return result;
 	}
 };
+
+// IOConnectSetNotificationPort (Darling's iokitd has only a stub of it; install.sh renames that one)
+extern "C" kern_return_t is_io_connect_set_notification_port_64(mach_port_t connection, uint32_t type, mach_port_t port,
+	io_user_reference_t reference)
+{
+	IOObject* object = IOObject::lookup(connection);
+	bool display = object && strcmp(object->className(), "AppleParavirtDisplayUserClient") == 0;
+	if (getenv("IOKITD_TRACE"))
+		fprintf(stderr, "iokitd: %s notification port 0x%x for type %u, reference 0x%llx%s\n", object ? object->className() : "?",
+			port, type, (unsigned long long) reference, display ? "" : ": not supported");
+	if (!display)
+		return KERN_NOT_SUPPORTED;
+	static_cast<ParavirtDisplayClient*>(object)->setNotificationPort(type, port, reference);
+	return KERN_SUCCESS;
+}
 
 // IOHIDSystem's shared memory, as IOHIDSystem::initShmem leaves it: the offsets, then the globals with an empty
 // event queue (each element of the queue names the next)
