@@ -604,6 +604,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				path = (const char*) args[1];
 		if (path)
 			LOG("applehost: bsd %ld \"%s\" (%lx, %lx, %lx, %lx)\n", nr, path, args[0], args[1], args[2], args[3]);
+		else if (nr == SYS___sysctl && args[1] == 2 && args[0] && ((const int*) args[0])[0] == 0 && ((const int*) args[0])[1] == 3 && args[4])
+			LOG("applehost: bsd 202 sysctlbyname \"%s\"\n", (const char*) args[4]); // the lookup of a name's numbers
 		else if ((nr == 4 || nr == 397) && args[1] && args[2] > 0)
 		{
 			char text[161];
