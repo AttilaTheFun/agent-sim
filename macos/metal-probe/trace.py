@@ -25,6 +25,7 @@ def u64(process, address):
     return process.ReadUnsignedFromMemory(address, 8, error) if address else 0
 
 REGIONS = {}   # address -> (size, what)
+FULL = False   # pgtrace ... full: each region whole (up to 64 KB), as its non-zero words
 
 def nonzero_prefix(process, address, size, most=2048):
     error = lldb.SBError()
@@ -36,14 +37,42 @@ def nonzero_prefix(process, address, size, most=2048):
         end -= 1
     return data[:end].hex() + (" (+%d zero)" % (len(data) - end) if end < len(data) else "")
 
+def sparse(process, address, size, most=0x10000, words=1500):
+    # the non-zero 32-bit words of a region, as offset:value
+    import struct
+    error = lldb.SBError()
+    data = process.ReadMemory(address, min(size, most), error)
+    if not error.Success() or not data:
+        return "?"
+    out = []
+    for o in range(0, len(data) - 3, 4):
+        w = struct.unpack_from("<I", data, o)[0]
+        if w:
+            out.append("%x:%x" % (o, w))
+            if len(out) >= words:
+                out.append("...")
+                break
+    return " ".join(out)
+
+def extent(process, address):
+    info = lldb.SBMemoryRegionInfo()
+    if process.GetMemoryRegionInfo(address, info).Success():
+        return info.GetRegionEnd() - address
+    return 0x4000
+
 def dump_regions(process, log):
     for address in sorted(REGIONS):
         size, what = REGIONS[address]
-        log.write("   region %s 0x%x+0x%x [%s]\n" % (what, address, size, nonzero_prefix(process, address, size)))
+        if FULL:
+            log.write("   region %s 0x%x sparse {%s}\n" % (what, address, sparse(process, address, extent(process, address))))
+        else:
+            log.write("   region %s 0x%x+0x%x [%s]\n" % (what, address, size, nonzero_prefix(process, address, size)))
 
 def pgtrace(debugger, command, result, internal_dict):
     args = command.split()
     exe, stage, out = args[0], args[1], args[2]
+    global FULL
+    FULL = len(args) > 3 and args[3] == "full"
     debugger.SetAsync(False)
     target = debugger.CreateTarget(exe)
     for name in NAMES:
