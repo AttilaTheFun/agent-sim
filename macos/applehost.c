@@ -1470,6 +1470,16 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		LOG("applehost:   F_GETPATH(%ld) = \"%s\"\n", args[0], (const char*) args[2]);
 	if (verbose && !trace_terse && nr == 441 && args[0])
 		LOG("applehost:   guarded_open_np \"%s\" (flags 0x%lx)\n", (const char*) args[0], args[3]);
+	if (verbose && !trace_terse && (nr == 220 || nr == 228 || nr == 476) && args[nr == 476 ? 2 : 1])
+	{
+		// getattrlist, fgetattrlist, getattrlistat: what was asked (common, volume, directory, file, fork) and how
+		// the answer starts
+		const uint32_t* asked = (const uint32_t*) args[nr == 476 ? 2 : 1];
+		const uint32_t* got = (const uint32_t*) args[nr == 476 ? 3 : 2];
+		LOG("applehost:   getattrlist: common 0x%x volume 0x%x dir 0x%x file 0x%x fork 0x%x, options 0x%lx = %ld: %x %x %x %x %x %x %x %x\n", asked[1], asked[2],
+			asked[3], asked[4], asked[5], args[nr == 476 ? 5 : 4], ret, ret == 0 && got ? got[0] : 0, ret == 0 && got ? got[1] : 0, ret == 0 && got ? got[2] : 0,
+			ret == 0 && got ? got[3] : 0, ret == 0 && got ? got[4] : 0, ret == 0 && got ? got[5] : 0, ret == 0 && got ? got[6] : 0, ret == 0 && got ? got[7] : 0);
+	}
 	if (verbose && !trace_terse && (nr == 374 || nr == 375))
 	{
 		// kevent_qos / kevent_id: what was registered and what came back (an EV_ERROR's data is its errno)
