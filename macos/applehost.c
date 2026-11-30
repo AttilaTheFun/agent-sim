@@ -1162,6 +1162,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			// the sandbox: none here. A program that applies its profile (and stops if it cannot) is told it has.
 			if (ret == -45 /* ENOTSUP */ && args[0] && strcmp((const char*) args[0], "Sandbox") == 0)
 				ret = 0;
+			// Quarantine (the policy behind downloaded files' flags): not a policy that Darling has; nothing is
+			// quarantined here, and cfprefsd ends when asking fails.
+			if (ret == -103 /* ENOPOLICY */ && args[0] && strcmp((const char*) args[0], "Quarantine") == 0)
+				ret = 0;
 		}
 		break;
 	case SYS_pipe:
