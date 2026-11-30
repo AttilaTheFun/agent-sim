@@ -654,8 +654,31 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = -78; // ENOSYS: not a translated process
 		break;
 	case SYS_proc_info:
-		// dyld tells the kernel where its image list is (for debuggers and crash reports): nothing keeps it here
-		ret = args[0] == PROC_INFO_CALL_SET_DYLD_IMAGES ? 0 : bsd(nr, args);
+		if (args[0] == PROC_INFO_CALL_SET_DYLD_IMAGES)
+			ret = 0; // dyld tells the kernel where its image list is (for debuggers and crash reports): nothing keeps it here
+		else if (args[0] == 2 && args[2] == 18 && args[4] && args[5] >= 192)
+		{
+			// PROC_PIDT_BSDINFOWITHUNIQID: proc_bsdinfo (136 bytes) and proc_uniqidentifierinfo (56), from the two
+			// flavors the emulation has
+			memset((void*) args[4], 0, 192);
+			long info[9] = { 2, args[1], 3, 0, args[4], 136 };
+			ret = bsd(nr, info);
+			if (ret >= 0)
+			{
+				long unique[9] = { 2, args[1], 17, 0, args[4] + 136, 56 };
+				if (bsd(nr, unique) < 0)
+				{
+					// uuid (16 bytes), then the process's and its parent's unique IDs: their pids here
+					const uint32_t* b = (const uint32_t*) args[4];
+					uint64_t* u = (uint64_t*) (args[4] + 136 + 16);
+					u[0] = b[3]; // pbi_pid
+					u[1] = b[4]; // pbi_ppid
+				}
+				ret = 192;
+			}
+		}
+		else
+			ret = bsd(nr, args);
 		break;
 	case SYS___mac_syscall:
 		// AMFI's answer to dyld: what this process may do with DYLD_ variables and the like. Everything: there is
