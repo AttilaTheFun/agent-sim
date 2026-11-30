@@ -149,8 +149,65 @@ void registerAppleServices(ServiceRegistry* registry)
 	});
 	hidSystem->memorySize = (sizeof(EvOffsets) + sizeof(EvGlobals) + 0x3fff) & ~(size_t) 0x3fff;
 	hidSystem->initMemory = initEventGlobals;
+	// (under IOResources, where a Mac has it: WindowServer names it by that path)
+	static AppleService* resources = new AppleService("IOResources", @{ @"IOClass": @"IOResources", @"IOKit": @"IOService", @"IOBSD": @"IOService" });
+	registry->registerService(resources);
+	resources->registerInPlane(kIOServicePlane, "IOResources", IORegistryEntry::root());
 	registry->registerService(hidSystem);
-	hidSystem->registerInPlane(kIOServicePlane, "IOHIDSystem", IORegistryEntry::root());
+	hidSystem->registerInPlane(kIOServicePlane, "IOHIDSystem", resources);
+
+	// The device tree of a virtual Mac, as far as WindowServer reads it when it starts (IODeviceTree:/product,
+	// /arm-io and its children): the values a VirtualMac2,1 has. Device-tree values are bytes; a string carries
+	// its NUL, a number is four bytes, little-endian.
+	auto text = [](const char* value) { return [NSData dataWithBytes: value length: strlen(value) + 1]; };
+	auto number = [](uint32_t value) { return [NSData dataWithBytes: &value length: 4]; };
+	static AppleService* product = new AppleService("IOPlatformDevice", @{
+		@"name": text("product"),
+		@"product-name": text("Apple Virtual Machine 1"),
+		@"product-description": text("virtual machine for ARM-v8.4 with Apple Silicon extensions"),
+		@"product-soc-name": text("Apple M5 Max (Virtual)"),
+		@"fdr-product-type": text("VirtualMac2,1"),
+		@"sub-product-type": text("VirtualMac2,1"),
+		@"unique-model": text("VMA2MACOSAP"),
+		@"compatible-app-variant": text("MacFamily20,1"),
+		@"compatible-device-fallback": text("iPad8,6"),
+		@"app-macho-architecture": text("arm64"),
+		@"partition-style": text("macOS"),
+		@"graphics-featureset-class": text("APPLE7"),
+		@"graphics-featureset-fallbacks": text("APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0"),
+		@"artwork-device-idiom": text("mac"),
+		@"artwork-display-gamut": text("P3"),
+		@"artwork-dynamic-displaymode": text("0"),
+		@"artwork-scale-factor": number(2),
+		@"artwork-device-subtype": number(0),
+		@"framebuffer-identifier": text("0"),
+		@"chrome-identifier": text("0"),
+		@"has-virtualization": number(1),
+		@"has-exclaves": number(0),
+		@"exclaves-enabled": number(0),
+		@"allow-32bit-apps": number(1),
+		@"allow-hactivation": number(1),
+		@"device-perf-memory-class": number(16),
+		@"single-stage-boot": number(1),
+		@"ui-weather-quality": number(100),
+	});
+	product->registerInPlane(kIODeviceTreePlane, "product", IORegistryEntry::root());
+	static AppleService* armIO = new AppleService("IOPlatformDevice", @{
+		@"name": text("arm-io"),
+		@"compatible": text("arm-io,vmapple1"),
+		@"device_type": text("vmapple2-io"),
+		@"soc-generation": text("VMApple2"),
+		@"chip-revision": number(0),
+		@"fuse-revision": number(0),
+		@"tunable-revision": number(0),
+	});
+	armIO->registerInPlane(kIODeviceTreePlane, "arm-io", IORegistryEntry::root());
+	static AppleService* gfx = new AppleService("AppleARMIODevice", @{
+		@"name": text("gfx"),
+		@"compatible": text("paravirtualizedgraphics,gpu"),
+		@"role": text("APV_GFX"),
+	});
+	gfx->registerInPlane(kIODeviceTreePlane, "gfx", armIO);
 
 	// The disk the root is on, as a Mac has it: an APFS container (disk3) with the system volume (disk3s1), the
 	// sealed snapshot of it that is mounted as / (disk3s1s1) and the data volume (disk3s5). applehost names
