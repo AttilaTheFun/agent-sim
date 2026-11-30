@@ -1346,6 +1346,7 @@ private:
 		uint32_t count = 0;
 		bool inPass = false;
 		bool boundHere[2][32] = {};
+		memset(m_lastBuffer, 0, sizeof(m_lastBuffer)); // (what is bound lasts as long as the stream of commands)
 		for (size_t at = 8; at + 8 <= length; )
 		{
 			uint32_t command = *(const uint32_t*) (stream + at), size = *(const uint32_t*) (stream + at + 4);
@@ -1424,8 +1425,10 @@ private:
 					commands.command(vkmtl::kRenderBuffer, &bind, sizeof(bind));
 					boundHere[moved.stage][moved.index] = true;
 				}
-				else
+				else if (moved.index >= 32 || boundHere[moved.stage][moved.index])
 					commands.command(vkmtl::kRenderBufferOffset, &moved, sizeof(moved));
+				else
+					count--; // (nothing known to be bound there: nothing to move)
 				count++;
 			}
 			else if (to && inPass && (command == 0x72 || command == 0x81) && size - 8 >= 8)
