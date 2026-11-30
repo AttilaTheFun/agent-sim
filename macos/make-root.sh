@@ -102,6 +102,31 @@ cat > root/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist <<'PLIST'
 </plist>
 PLIST
 
+# A script of one's own at boot, for looking at the running system: whatever is in
+# <root>/private/var/db/agent-sim-run.sh runs once as root, its output in /tmp/agent-sim-run.out outside.
+cat > root/System/Library/LaunchDaemons/dev.agent-sim.run.plist <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.agent-sim.run</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>/private/var/db/agent-sim-run.sh</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>/Volumes/SystemRoot/tmp/agent-sim-run.out</string>
+	<key>StandardErrorPath</key>
+	<string>/Volumes/SystemRoot/tmp/agent-sim-run.out</string>
+</dict>
+</plist>
+PLIST
+[ -e root/private/var/db/agent-sim-run.sh ] || echo "echo RUN-DONE" > root/private/var/db/agent-sim-run.sh
+
 # the cache, baked, where applehost looks for it, with Apple's dyld beside it
 mkdir -p root/System/Library/dyld
 dscbake "$(ls -d cache/*/ | head -1)" root/System/Library/dyld/baked
