@@ -1222,6 +1222,13 @@ static void sigsys(int sig, void* info, void* uc)
 				linux_syscall(mem, (long) text, 80, (long) pointer, 0, 0, 67);
 			LOG("applehost[%d]: probe: [x%d + 0x%lx]%s = 0x%llx \"%s\"\n", trace_pid, probe_fields[i].reg, probe_fields[i].off1,
 				probe_fields[i].off2 >= 0 ? " ->" : "", pointer, text);
+			// (the watched string, found by the probe: watched at this address from here on, call by call)
+			size_t whole = strlen(watch_pattern) - (watch_pattern[0] && watch_pattern[strlen(watch_pattern) - 1] == '$');
+			if (whole && strlen(text) == whole && memcmp(text, watch_pattern, whole) == 0)
+			{
+				watch_at[0] = pointer;
+				watch_found = 1;
+			}
 		}
 		if (mem >= 0)
 			linux_syscall(mem, 0, 0, 0, 0, 0, 57);
