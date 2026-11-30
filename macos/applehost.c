@@ -1013,6 +1013,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		else
 			LOG("applehost: bsd %ld (%lx, %lx, %lx, %lx) from %llx\n", nr, args[0], args[1], args[2], args[3], mc->pc - 4);
 	}
+	if (verbose && nr == 37 && ((int) args[0] <= 1 || (int) args[1] == 15) && (int) args[1] != 0)
+		LOG("applehost[%d]: kill(%d, %d) from 0x%llx\n", trace_pid, (int) args[0], (int) args[1], mc->pc - 4);
 	if (verbose && (nr == SYS_munmap || nr == 361) && (uint64_t) args[0] >= KERNEL_SIDE)
 		LOG("applehost[%d]: bsd %ld frees 0x%lx + 0x%lx (kernel-side addresses)%s\n", trace_pid, nr, args[0], args[1], nr == 361 ? ": a thread ends" : "");
 	if (watch_pattern[0])
