@@ -138,6 +138,7 @@ static int log_fd = 2; // the process's stderr as it was at exec: Apple's code m
 #define LOG(...) _simple_dprintf(log_fd, __VA_ARGS__)
 static uint64_t cache_base, cache_size;
 static char os_build[32]; // the root's ProductBuildVersion
+static bool keep_stderr;
 
 static inline uint64_t get_tp(void)
 {
@@ -647,6 +648,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		// onto itself: the descriptor, if it is one (Linux has only dup3, which refuses that)
 		if (args[0] == args[1])
 			ret = linux_syscall(args[0], 1 /* F_GETFD */, 0, 0, 0, 0, LINUX_NR_fcntl) >= 0 ? args[0] : -9 /* EBADF */;
+		else if (verbose && args[1] == 2 && keep_stderr)
+			ret = 2; // tracing process 1: its stderr stays where the trace goes (dyld points it at /dev/null), and the emulation's own messages with it
 		else
 			ret = bsd(nr, args);
 		break;
@@ -1370,6 +1373,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	}
 	if (verbose)
 		LOG("applehost: %s\n", path);
+	keep_stderr = getpid() == 1;
 	kernel = __darling_applehost_interface();
 	*kernel->apple_userland = true;
 	// Darling's libpthread's TSD, in its thread structure
