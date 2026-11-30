@@ -445,6 +445,45 @@ struct mach_msg_vector
 	uint32_t send_size, rcv_size;
 };
 
+// A piece of a connection's memory, from iokitd, mapped here: iokitd lends it as a file (io_connect_client_memory,
+// Darling's own routine 3100, answers a fileport and the size). The IOKit result; the address and size on success.
+static long client_memory(uint32_t connection, uint32_t reply_port, uint32_t memory_type, uint64_t* address, uint64_t* size)
+{
+	uint32_t ask[20] = { 0x1513, 36, connection, reply_port, 0, 3100, 0, 1, memory_type };
+	long ask_args[9] = { (long) ask, 3, 36, sizeof(ask), reply_port, 0, 0, 0, 0 };
+	long r = mach(MACH_TRAP_mach_msg_overwrite, ask_args);
+	long result = 0xe00002c7; // kIOReturnUnsupported
+	if (r != 0)
+		return 0xe00002bc; // kIOReturnError
+	if ((ask[0] & 0x80000000u) && ask[6] == 1)
+	{
+		// the memory, as a fileport, and its size
+		uint32_t port = ask[7];
+		memcpy(size, &ask[12], 8);
+		long fd_args[9] = { port };
+		long fd = bsd(431 /* fileport_makefd */, fd_args);
+		if (fd >= 0)
+		{
+			long map_args[9] = { 0, (long) *size, 3, 1 /* MAP_SHARED */, fd, 0 };
+			long mapped = bsd(197 /* mmap */, map_args);
+			long close_args[9] = { fd };
+			bsd(6 /* close */, close_args);
+			if (mapped > 0 || mapped < -4095)
+			{
+				*address = (uint64_t) mapped;
+				result = 0;
+			}
+			else
+				result = 0xe00002bd; // kIOReturnNoMemory
+		}
+		long release[9] = { task_self_name, port };
+		mach(18 /* mach_port_deallocate */, release);
+	}
+	else if (ask[1] >= 36)
+		result = (int) ask[8];
+	return result;
+}
+
 static long mach_msg2(long* a)
 {
 	uint64_t data = a[0], options = a[1];
@@ -478,45 +517,14 @@ static long mach_msg2(long* a)
 	if ((options & 3) == 3 && !(options & MACH64_MSG_VECTOR) && data && mach_vm_map_request((uint32_t*) data, id, remote, local, send_size))
 		return 0;
 	// io_connect_map_memory_into_task (IOConnectMapMemory): iokitd is a process, not a kernel, and cannot map into
-	// this one. It lends the memory as a file instead (io_connect_client_memory, Darling's own routine, answers a
-	// fileport), which is mapped here; the answer is put together as the kernel's would be.
+	// this one. It lends the memory as a file instead, which is mapped here (client_memory); the answer is put
+	// together as the kernel's would be.
 	if ((options & 3) == 3 && !(options & MACH64_MSG_VECTOR) && data && id == 2863 && send_size == 72)
 	{
 		uint32_t* message = (uint32_t*) data;
 		uint32_t memory_type = message[12];
-		uint32_t ask[20] = { 0x1513, 36, remote, local, 0, 3100, 0, 1, memory_type };
-		long ask_args[9] = { (long) ask, 3, 36, sizeof(ask), local, 0, 0, 0, 0 };
-		long r = mach(MACH_TRAP_mach_msg_overwrite, ask_args);
 		uint64_t address = 0, size = 0;
-		long result = 0xe00002c7; // kIOReturnUnsupported
-		if (r != 0)
-			return r;
-		if ((ask[0] & 0x80000000u) && ask[6] == 1)
-		{
-			// the memory, as a fileport, and its size
-			uint32_t port = ask[7];
-			memcpy(&size, &ask[12], 8);
-			long fd_args[9] = { port };
-			long fd = bsd(431 /* fileport_makefd */, fd_args);
-			if (fd >= 0)
-			{
-				long map_args[9] = { 0, (long) size, 3, 1 /* MAP_SHARED */, fd, 0 };
-				long mapped = bsd(197 /* mmap */, map_args);
-				long close_args[9] = { fd };
-				bsd(6 /* close */, close_args);
-				if (mapped > 0 || mapped < -4095)
-				{
-					address = (uint64_t) mapped;
-					result = 0;
-				}
-				else
-					result = 0xe00002bd; // kIOReturnNoMemory
-			}
-			long release[9] = { task_self_name, port };
-			mach(18 /* mach_port_deallocate */, release);
-		}
-		else if (ask[1] >= 36)
-			result = (int) ask[8];
+		long result = client_memory(remote, local, memory_type, &address, &size);
 		if (verbose)
 			LOG("applehost[%d]: IOConnectMapMemory type %u = 0x%lx: 0x%llx + 0x%llx\n", trace_pid, memory_type, result, address, size);
 		message[0] = 0x1200;
@@ -650,6 +658,31 @@ static long mach_msg2(long* a)
 				r[1] = 44;
 				r[8] = 0;
 				r[9] = r[10] = 0;
+			}
+		}
+	}
+	if (request && ret == 0 && id == 2865)
+	{
+		// An IOSurface record from iokitd (a create or a lookup's answer to IOConnectCallMethod): it names the surface
+		// where the kernel's has addresses (macos/iokitd/AppleServices.mm). The surface's memory and its two shared
+		// regions are mapped here and their addresses written in.
+		uint32_t* r = (uint32_t*) (rcv_addr ? rcv_addr : data);
+		if (r[5] == 2965 && r[8] == 0 && r[9] >= 128 && r[1] >= 40 + r[9])
+		{
+			uint64_t record[3];
+			memcpy(record, (const char*) r + 40, sizeof(record));
+			if ((record[0] & 0xffffffff00000000ull) == 0x4153524600000000ull)
+			{
+				uint32_t surface = (uint32_t) record[0];
+				for (int k = 0; k < 3; k++)
+				{
+					uint64_t address = 0, size = 0;
+					long result = client_memory(remote, local, surface * 4 + k, &address, &size);
+					record[k] = result == 0 ? address : 0;
+					if (verbose)
+						LOG("applehost[%d]: surface %u, memory %d = 0x%lx: 0x%llx + 0x%llx\n", trace_pid, surface, k, result, address, size);
+				}
+				memcpy((char*) r + 40, record, sizeof(record));
 			}
 		}
 	}

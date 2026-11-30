@@ -16,6 +16,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <map>
+#include <IOKit/IOCFUnserialize.h>
 #import <Foundation/Foundation.h>
 
 // A connection that takes every call (said to the trace, answered with zeroes and success) and lends one piece of
@@ -129,6 +131,176 @@ private:
 	NSDictionary* m_properties;
 };
 
+// Surfaces for Apple's IOSurface framework. A Mac's kernel maps a surface's memory into the process that creates or
+// looks it up and answers the addresses; iokitd is a process and cannot. It keeps each surface's memory as a file
+// (the pixels, and two 16 KB shared regions the framework reads its state from), answers a record whose first
+// word names the surface (kAppleSurfaceMagic | ID) instead of an address, and lends the three files as the
+// connection's memory (types ID * 4 + 0, 1, 2). applehost, on the caller's side, sees the record go by, maps the
+// files and writes the addresses in (macos/applehost.c).
+static const uint64_t kAppleSurfaceMagic = 0x4153524600000000ull; // "ASRF", the ID below
+static const uint32_t kAppleSurfacePortBase = 0x53000000;          // a surface's "Mach port" as a number: this | ID
+
+struct AppleSurface
+{
+	uint32_t id, width, height, bytesPerRow, bytesPerElement, format;
+	uint64_t size;
+	int fd[3];
+	uint64_t fdSize[3];
+	void* pixels;
+};
+
+static std::map<uint32_t, AppleSurface*> gAppleSurfaces;
+
+static int appleSurfaceFile(uint64_t size, void** mapped)
+{
+	static int counter;
+	char name[64];
+	snprintf(name, sizeof(name), "/iokitd-surface-%d-%d", getpid(), counter++);
+	int fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+	if (fd < 0)
+		return -1;
+	shm_unlink(name);
+	if (ftruncate(fd, size) != 0)
+	{
+		close(fd);
+		return -1;
+	}
+	if (mapped)
+		*mapped = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	return fd;
+}
+
+static AppleSurface* appleSurfaceCreate(uint32_t width, uint32_t height, uint32_t bytesPerElement, uint32_t format, uint32_t bytesPerRow, uint64_t size)
+{
+	static uint32_t nextID = 1;
+	AppleSurface* surface = new AppleSurface();
+	surface->id = nextID++;
+	surface->width = width;
+	surface->height = height;
+	surface->bytesPerElement = bytesPerElement ? bytesPerElement : 4;
+	surface->format = format;
+	// (rows and the allocation rounded as the kernel was seen to: 64 x 32 x 4 gave 256 bytes a row, 0x2000 in all)
+	surface->bytesPerRow = bytesPerRow ? bytesPerRow : (width * surface->bytesPerElement + 0x7f) & ~0x7fu;
+	surface->size = size ? size : ((uint64_t) surface->bytesPerRow * height + 0x3fff) & ~0x3fffull;
+	if (surface->size == 0)
+		surface->size = 0x4000;
+	void* pixels = nullptr;
+	surface->fd[0] = appleSurfaceFile(surface->size, &pixels);
+	surface->fd[1] = appleSurfaceFile(0x4000, nullptr);
+	surface->fd[2] = appleSurfaceFile(0x4000, nullptr);
+	surface->fdSize[0] = surface->size;
+	surface->fdSize[1] = surface->fdSize[2] = 0x4000;
+	surface->pixels = pixels == MAP_FAILED ? nullptr : pixels;
+	gAppleSurfaces[surface->id] = surface;
+	if (getenv("IOKITD_TRACE"))
+		fprintf(stderr, "iokitd: surface %u: %u x %u, %u bytes a row, format 0x%x, 0x%llx bytes\n", surface->id, width, height, surface->bytesPerRow, format,
+			(unsigned long long) surface->size);
+	return surface;
+}
+
+// the record a create or a lookup answers (3176 bytes on macOS 27), as far as its fields are known
+static void appleSurfaceRecord(const AppleSurface* surface, void* out, size_t size)
+{
+	uint64_t* q = (uint64_t*) out;
+	memset(out, 0, size);
+	q[0] = kAppleSurfaceMagic | surface->id; // the pixels' address, once applehost has mapped them
+	q[1] = 0;                                // (and the two shared regions')
+	q[2] = 0;
+	q[3] = surface->id;
+	q[4] = surface->size;
+	q[5] = surface->width;
+	q[6] = surface->height;
+	q[7] = surface->bytesPerRow;
+	q[9] = surface->format;
+	q[10] = surface->size;
+	q[12] = 0x1010000 | surface->bytesPerElement;
+	q[15] = 0x100000000000042ull;
+}
+
+static AppleSurface* gDisplaySurface;
+
+static AppleSurface* displaySurface(void)
+{
+	if (!gDisplaySurface)
+		gDisplaySurface = appleSurfaceCreate(1920, 1200, 4, 'BGRA', 0, 0);
+	return gDisplaySurface;
+}
+
+// IOSurfaceRoot as macOS's IOSurface framework speaks to it (iokitd's own IOSurfaceRoot answers Darling's framework:
+// the same selector numbers, other structures). What a Mac's kernel was seen to answer (macOS 27, a virtual Mac):
+//   13  no input; 40 bytes out: the limits (two alignment masks, then the page mask and the largest sizes)
+//   44  one scalar in; "not found" for a process that has nothing registered
+//    0  create: one scalar in (0), the properties as a binary-serialized dictionary; 3176 bytes out, with the
+//       surface's memory and two shared read-only regions mapped in the caller (addresses at +0x00, +0x08, +0x10),
+//       its ID (+0x18), allocation size (+0x20), width, height, bytes per row (+0x28, +0x30, +0x38) and pixel
+//       format (+0x48)
+//    4  lookup by ID, 34 lookup by Mach port (here: the number the display gave for its surface): the same record
+class AppleSurfaceClient : public AppleUserClient
+{
+public:
+	AppleSurfaceClient(uint32_t type) : AppleUserClient("IOSurfaceRoot", type, 0, nullptr) {}
+
+	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments* arguments) override
+	{
+		if (selector == 13 && arguments->structureOutput && arguments->structureOutputSize >= 40)
+		{
+			struct { uint32_t addressMask, rowMask; uint64_t pageMask, maxWidth, maxHeight, more; } limits = { 0x7f, 0x7f, 0x7fff, 0x4000, 0x4000, 0x10000 };
+			memcpy(arguments->structureOutput, &limits, sizeof(limits));
+			arguments->structureOutputSize = sizeof(limits);
+			return kIOReturnSuccess;
+		}
+		if (selector == 44)
+			return kIOReturnNotFound;
+		AppleSurface* surface = nullptr;
+		if (selector == 0 && arguments->structureInput && arguments->structureInputSize)
+		{
+			CFStringRef error = nullptr;
+			CFTypeRef properties = IOCFUnserializeBinary((const char*) arguments->structureInput, arguments->structureInputSize, kCFAllocatorDefault, 0, &error);
+			if (!properties || CFGetTypeID(properties) != CFDictionaryGetTypeID())
+			{
+				if (properties)
+					CFRelease(properties);
+				return kIOReturnBadArgument;
+			}
+			NSDictionary* d = (NSDictionary*) properties;
+			surface = appleSurfaceCreate([d[@"IOSurfaceWidth"] unsignedIntValue], [d[@"IOSurfaceHeight"] unsignedIntValue],
+				[d[@"IOSurfaceBytesPerElement"] unsignedIntValue], [d[@"IOSurfacePixelFormat"] unsignedIntValue],
+				[d[@"IOSurfaceBytesPerRow"] unsignedIntValue], [d[@"IOSurfaceAllocSize"] unsignedLongLongValue]);
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: surface %u asked with %s\n", surface->id, [[[d description] stringByReplacingOccurrencesOfString: @"\n" withString: @" "] UTF8String]);
+			CFRelease(properties);
+		}
+		else if ((selector == 4 || selector == 34) && arguments->scalarInputCount >= 1)
+		{
+			uint32_t id = (uint32_t) arguments->scalarInput[0];
+			if (selector == 34 && (id & 0xff000000) == kAppleSurfacePortBase)
+				id &= 0xffffff;
+			auto found = gAppleSurfaces.find(id);
+			if (found == gAppleSurfaces.end())
+				return kIOReturnNotFound;
+			surface = found->second;
+		}
+		else if (selector == 1 || selector == 14 || selector == 15)
+			return kIOReturnSuccess; // release, the use count up and down: nothing is freed yet
+		if (!surface)
+			return kIOReturnUnsupported;
+		if (!arguments->structureOutput || arguments->structureOutputSize < 128)
+			return kIOReturnBadArgument;
+		appleSurfaceRecord(surface, arguments->structureOutput, arguments->structureOutputSize);
+		return kIOReturnSuccess;
+	}
+
+	IOReturn clientMemory(uint32_t type, int* fd, uint64_t* size) override
+	{
+		auto found = gAppleSurfaces.find(type / 4);
+		if (found == gAppleSurfaces.end() || type % 4 > 2 || found->second->fd[type % 4] < 0)
+			return kIOReturnNotFound;
+		*fd = found->second->fd[type % 4];
+		*size = found->second->fdSize[type % 4];
+		return kIOReturnSuccess;
+	}
+};
+
 // WindowServer's connection to the display (IOMobileFramebuffer's user client). Selectors as WindowServer uses them
 // on a virtual Mac; the ones answered here: 8 the display's size, 4 a swap begins (its ID comes back), 5 a swap is
 // submitted (a 1760-byte record naming the surfaces of its layers). The rest is taken and answered with zeroes.
@@ -149,6 +321,8 @@ public:
 		}
 		else if (selector == 4 && arguments->scalarOutputCount >= 1)
 			arguments->scalarOutput[0] = ++swaps;
+		else if (selector == 25 && arguments->scalarOutputCount >= 1)
+			arguments->scalarOutput[0] = kAppleSurfacePortBase | displaySurface()->id; // the display's own surface, as a "port"
 		else if (selector == 5 && arguments->structureInput && arguments->structureInputSize && swaps <= 16)
 		{
 			char path[64];
@@ -159,36 +333,32 @@ public:
 				write(fd, arguments->structureInput, arguments->structureInputSize);
 				close(fd);
 			}
+			// ... and what the display's surface holds at this swap, as a picture (PPM: BGRA to RGB)
+			AppleSurface* surface = gDisplaySurface;
+			if (surface && surface->pixels)
+			{
+				snprintf(path, sizeof(path), "/Volumes/SystemRoot/tmp/iomfb-frame-%u.ppm", swaps);
+				FILE* f = fopen(path, "wb");
+				if (f)
+				{
+					fprintf(f, "P6\n%u %u\n255\n", surface->width, surface->height);
+					std::string row(surface->width * 3, 0);
+					for (uint32_t y = 0; y < surface->height; y++)
+					{
+						const uint8_t* p = (const uint8_t*) surface->pixels + (size_t) y * surface->bytesPerRow;
+						for (uint32_t x = 0; x < surface->width; x++)
+						{
+							row[x * 3] = p[x * 4 + 2];
+							row[x * 3 + 1] = p[x * 4 + 1];
+							row[x * 3 + 2] = p[x * 4];
+						}
+						fwrite(row.data(), 1, row.size(), f);
+					}
+					fclose(f);
+				}
+			}
 		}
 		return result;
-	}
-};
-
-// IOSurfaceRoot as macOS's IOSurface framework speaks to it (iokitd's own IOSurfaceRoot answers Darling's framework:
-// the same selector numbers, other structures). What a Mac's kernel was seen to answer (macOS 27, a virtual Mac):
-//   13  no input; 40 bytes out: the limits (two alignment masks, then the page mask and the largest sizes)
-//   44  one scalar in; "not found" for a process that has nothing registered
-//    0  create: one scalar in (0), the properties as a binary-serialized dictionary; 3176 bytes out, with the
-//       surface's memory and two shared read-only regions mapped in the caller (addresses at +0x00, +0x08, +0x10),
-//       its ID (+0x18), allocation size (+0x20), width, height, bytes per row (+0x28, +0x30, +0x38) and pixel
-//       format (+0x48). Not done yet: answered "unsupported", which the framework takes for "no surface".
-class AppleSurfaceClient : public AppleUserClient
-{
-public:
-	AppleSurfaceClient(uint32_t type) : AppleUserClient("IOSurfaceRoot", type, 0, nullptr) {}
-
-	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments* arguments) override
-	{
-		if (selector == 13 && arguments->structureOutput && arguments->structureOutputSize >= 40)
-		{
-			struct { uint32_t addressMask, rowMask; uint64_t pageMask, maxWidth, maxHeight, more; } limits = { 0x7f, 0x7f, 0x7fff, 0x4000, 0x4000, 0x10000 };
-			memcpy(arguments->structureOutput, &limits, sizeof(limits));
-			arguments->structureOutputSize = sizeof(limits);
-			return kIOReturnSuccess;
-		}
-		if (selector == 44)
-			return kIOReturnNotFound;
-		return kIOReturnUnsupported;
 	}
 };
 
