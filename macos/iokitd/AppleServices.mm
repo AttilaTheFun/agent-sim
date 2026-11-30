@@ -781,6 +781,9 @@ private:
 			return false;
 		}
 		m_hostBuffers[number] = *(const uint32_t*) (answer.data() + 4) != 0; // (whether the host keeps a copy of its own)
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU resource %u (%zu bytes) at the host: %s\n", number, memory->second.size,
+				m_hostBuffers[number] ? "a copy" : "the same pages");
 		return true;
 	}
 
@@ -1147,6 +1150,20 @@ private:
 					uint32_t reference = *(const uint32_t*) (a + 8 + 4 * i);
 					struct { uint64_t texture; uint32_t stage, index; } bind = { reference && m_hostTextures.count(reference) ? m_hostBase | kHostTexture | reference : 0,
 						command == 0x72, first + i };
+					if (getenv("IOKITD_TRACE") && reference)
+					{
+						// (how much of the texture's memory is not zero: whether there is anything to draw from)
+						auto named = m_textures.find(reference);
+						auto memory = named == m_textures.end() ? m_memory.end() : m_memory.find(kMemoryResources + named->second);
+						size_t set = 0, of = 0;
+						if (memory != m_memory.end())
+						{
+							of = memory->second.size;
+							for (size_t k = 0; k < of; k += 64)
+								set += memory->second.bytes[k] != 0 || memory->second.bytes[k + 1] != 0 || memory->second.bytes[k + 2] != 0 || memory->second.bytes[k + 3] != 0;
+						}
+						fprintf(stderr, "iokitd: GPU draw from texture %u%s: %zu of %zu sampled pixels set\n", reference, bind.texture ? "" : " (not at the host)", set, of / 64);
+					}
 					commands.command(vkmtl::kRenderTexture, &bind, sizeof(bind));
 					count++;
 				}
