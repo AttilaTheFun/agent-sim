@@ -146,6 +146,7 @@ static struct thread_entry* thread_entry(long tid, bool make)
 #define SYS_shared_region_check_np 294
 #define SYS_proc_info 336
 #define SYS___mac_syscall 381
+#define SYS_map_with_linking_np 550
 #define PROC_INFO_CALL_SET_DYLD_IMAGES 15
 #define AMFI_CHECK_DYLD_POLICY_SELF 0x5a
 #define PLATFORM_SYSCALL 0x80000000u
@@ -204,10 +205,14 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	switch (nr)
 	{
 	case SYS_shared_region_check_np:
-		// the cache is mapped, at its own address
-		if (args[0])
+		// the cache is mapped, at its own address. (-1 is not an address: dyld says it is done with
+		// map_with_linking_np; NULL neither: it gives its shared region up.)
+		if (args[0] && args[0] != -1)
 			*(uint64_t*) args[0] = cache_base;
 		ret = 0;
+		break;
+	case SYS_map_with_linking_np:
+		ret = -78; // ENOSYS: dyld then applies an image's fixups itself
 		break;
 	case SYS_crossarch_trap:
 		ret = -78; // ENOSYS: not a translated process
