@@ -1030,6 +1030,43 @@ struct kevent_qos
 	uint64_t ext[4];
 };
 
+// Mach port sources that were just deleted. XNU delivers no event of a source after the call that deletes it;
+// the emulation can still start a workqueue thread with one it had queued, and libdispatch then reads the source
+// it has freed (WindowServer died of it soon after a login). An event of a port source whose deletion was asked
+// for and that has not been added again is taken out of what a thread is started with. (By the source's own
+// word, udata, with the port: a port's name is given out again.)
+static struct { uint64_t ident, udata; } deleted_sources[256];
+static unsigned deleted_next;
+
+static void note_source_changes(const struct kevent_qos* changes, long count)
+{
+	for (long i = 0; changes && i < count; i++)
+	{
+		if (changes[i].filter != -8 /* EVFILT_MACHPORT */)
+			continue;
+		if (changes[i].flags & 2 /* EV_DELETE */)
+		{
+			unsigned slot = __atomic_fetch_add(&deleted_next, 1, __ATOMIC_RELAXED) % (sizeof(deleted_sources) / sizeof(deleted_sources[0]));
+			deleted_sources[slot].udata = changes[i].udata;
+			deleted_sources[slot].ident = changes[i].ident;
+		}
+		else if (changes[i].flags & 1 /* EV_ADD */)
+			for (unsigned k = 0; k < sizeof(deleted_sources) / sizeof(deleted_sources[0]); k++)
+				if (deleted_sources[k].ident == changes[i].ident && deleted_sources[k].udata == changes[i].udata)
+					deleted_sources[k].ident = 0;
+	}
+}
+
+static bool source_deleted(const struct kevent_qos* event)
+{
+	if (event->filter != -8 || !event->ident)
+		return false;
+	for (unsigned k = 0; k < sizeof(deleted_sources) / sizeof(deleted_sources[0]); k++)
+		if (deleted_sources[k].ident == event->ident && deleted_sources[k].udata == event->udata)
+			return true;
+	return false;
+}
+
 // workqueue threads are Apple's libdispatch's only (the kernel side asks for none)
 struct jump applehost_adopt_wqthread(uint64_t self, uint64_t* arguments)
 {
@@ -1050,6 +1087,25 @@ struct jump applehost_adopt_wqthread(uint64_t self, uint64_t* arguments)
 		known->wq_stack = arguments[2];
 	}
 	struct thread_entry* t = adopt(self, self + apple_tsd_offset);
+	if ((arguments[4] & 0x000c0000) && arguments[3])
+	{
+		// (events of sources deleted since: see note_source_changes. After a workloop's ID, where there is one.)
+		struct kevent_qos* events = (struct kevent_qos*) arguments[3];
+		int count = (int) arguments[5], kept = 0;
+		for (int i = 0; i < count; i++)
+		{
+			if (source_deleted(&events[i]))
+			{
+				if (verbose)
+					LOG("applehost[%d]: an event of port 0x%llx, a source deleted since, is dropped\n", trace_pid, events[i].ident);
+				continue;
+			}
+			if (kept != i)
+				events[kept] = events[i];
+			kept++;
+		}
+		arguments[5] = (uint64_t) kept;
+	}
 	if (verbose && !trace_terse)
 		LOG("applehost: workqueue thread: self 0x%llx, port 0x%llx -> 0x%x, flags 0x%llx\n", self, arguments[1], t->port, arguments[4]);
 	if (verbose && !trace_terse && (arguments[4] & 0x000c0000) && arguments[3])
@@ -1352,6 +1408,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 	}
 	long ret;
+	if (nr == 374 || nr == 375) // kevent_qos, kevent_id: the changes asked for
+		note_source_changes((const struct kevent_qos*) args[1], args[2]);
 	switch (nr)
 	{
 	case SYS_madvise:
@@ -2145,6 +2203,21 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			ret == 0 && got ? got[3] : 0, ret == 0 && got ? got[4] : 0, ret == 0 && got ? got[5] : 0, ret == 0 && got ? got[6] : 0, ret == 0 && got ? got[7] : 0);		if (ret == 0 && got && asked[2] && args[nr == 476 ? 4 : 3] >= 96)
 			LOG("applehost:   getattrlist: room %ld; %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x\n", args[nr == 476 ? 4 : 3], got[8], got[9], got[10], got[11],
 				got[12], got[13], got[14], got[15], got[16], got[17], got[18], got[19], got[20], got[21], got[22], got[23]);
+	}
+	if ((nr == 374 || nr == 375) && ret > 0 && args[3])
+	{
+		// (... and out of what the call itself answers)
+		struct kevent_qos* out = (struct kevent_qos*) args[3];
+		long kept = 0;
+		for (long i = 0; i < ret; i++)
+		{
+			if (!(out[i].flags & 0x4000 /* EV_ERROR */) && source_deleted(&out[i]))
+				continue;
+			if (kept != i)
+				out[kept] = out[i];
+			kept++;
+		}
+		ret = kept;
 	}
 	if (verbose && !trace_terse && (nr == 374 || nr == 375))
 	{
