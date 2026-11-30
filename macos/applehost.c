@@ -1848,6 +1848,14 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				*reason = 0;
 			ret = 0;
 		}
+		else if (args[0] && strcmp((const char*) args[0], "AMFI") == 0 && args[1] == 0x5f && args[2])
+		{
+			// amfi_interface_cdhash_in_trustcache: is a program (the hash of its code directory) one of the
+			// system's own? What is asked: the hash, its length, then where the answer goes. Yes: everything in
+			// this root is Apple's system. (containermanagerd otherwise calls its callers' signatures invalid.)
+			*(uint64_t*) ((char*) args[2] + 0x10) = 1;
+			ret = 0;
+		}
 		else
 		{
 			ret = bsd(nr, args);
