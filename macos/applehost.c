@@ -137,6 +137,7 @@ struct thread_entry
 	uint64_t* kernel_tsd; // the kernel side's TSD of the thread (Darling's libraries')
 	uint32_t port;        // its Mach port's name
 	uint64_t wq_self, wq_stack; // a workqueue thread: its pthread_t and stack, as it was first started with
+	const void* in_call; // the call it is in (its saved registers), for the dump of waiting threads
 };
 
 // The emulation reads the calling thread's QoS from "its TSD" (when a workqueue thread parks), which is Apple's
@@ -1338,7 +1339,10 @@ static void sigsys(int sig, void* info, void* uc)
 	set_tp(t->native_tp);
 	mirror_tsd(t);
 	if (verbose && !trace_terse)
+	{
 		backtrace_of_call((int) mc->x[16], mc);
+		t->in_call = mc;
+	}
 	int probe = -1;
 	for (int i = 0; i < 4; i++)
 		if (probe_addresses[i] && mc->pc - 4 == probe_addresses[i])
@@ -1474,6 +1478,7 @@ static void sigsys(int sig, void* info, void* uc)
 	linux_syscall(0, 0, (long) ((char*) uc + UC_SIGMASK), 8, 0, 0, LINUX_NR_rt_sigprocmask);
 	// (never with SIGSYS blocked, whatever the call left: the next system call would kill the process)
 	*(unsigned long*) ((char*) uc + UC_SIGMASK) &= ~(1ul << (LINUX_SIGSYS - 1));
+	t->in_call = NULL;
 	set_tp(t->apple_tsd);
 }
 
@@ -1484,6 +1489,7 @@ static struct linux_sigaction previous_fault[32];
 // few times a process with the full trace makes it, the return addresses up its stack are said
 static long backtrace_call;
 static int backtraces_left = -1;
+static uint64_t dump_at;
 
 static void backtrace_of_call(long nr, const struct linux_mcontext* mc)
 {
@@ -1499,6 +1505,30 @@ static void backtrace_of_call(long nr, const struct linux_mcontext* mc)
 			text[n > 0 ? n : 0] = 0;
 			backtrace_call = atol(text);
 			backtraces_left = backtrace_call ? 6 : 0;
+			// "dump <seconds>": that long after the process started, every thread that is in a call, once
+			if (strncmp(text, "dump ", 5) == 0)
+				dump_at = mach_absolute_time() + (uint64_t) atol(text + 5) * 1000000000ull;
+		}
+	}
+	if (dump_at && mach_absolute_time() > dump_at)
+	{
+		dump_at = 0;
+		for (unsigned i = 0; i < THREADS; i++)
+		{
+			const struct linux_mcontext* other = threads[i].in_call;
+			if (!threads[i].tid || !other || other == mc)
+				continue;
+			LOG("applehost: thread %ld is in call %d from 0x%llx (%llx, %llx, %llx), lr 0x%llx\n", threads[i].tid, (int) other->x[16], other->pc - 4,
+				other->x[0], other->x[1], other->x[2], other->x[30] & 0x0000ffffffffffffull);
+			uint64_t fp = other->x[29];
+			for (int n = 0; n < 16 && fp > 0x1000 && !(fp & 7); n++)
+			{
+				const uint64_t* frame = (const uint64_t*) fp;
+				LOG("applehost:   from 0x%llx\n", frame[1] & 0x0000ffffffffffffull);
+				if (frame[0] <= fp)
+					break;
+				fp = frame[0];
+			}
 		}
 	}
 	if (!backtraces_left || nr != backtrace_call)
