@@ -1633,6 +1633,31 @@ static void report_fault(int sig, void* uc, bool apple)
 			break;
 		fp = frame[0];
 	}
+	// <root>/private/var/db/applehost-fault-words holds an address: the pointer there, the words it points to, and
+	// the words each of those points to (read through /proc/self/mem: any of them may be no address at all)
+	{
+		char text[32] = "";
+		int fd = open("/private/var/db/applehost-fault-words", O_RDONLY);
+		long n = fd >= 0 ? read(fd, text, sizeof(text) - 1) : 0;
+		if (fd >= 0)
+			close(fd);
+		text[n > 0 ? n : 0] = 0;
+		uint64_t at = strtoull(text, NULL, 16), pointer = 0, words[8], more[8];
+		long mem = at ? linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */) : -1;
+		if (mem >= 0 && linux_syscall(mem, (long) &pointer, 8, (long) at, 0, 0, 67 /* pread64 */) == 8)
+		{
+			LOG("applehost:   [0x%llx] = 0x%llx\n", at, pointer);
+			if (linux_syscall(mem, (long) words, sizeof(words), (long) pointer, 0, 0, 67) == sizeof(words))
+			{
+				LOG("applehost:     -> %llx %llx %llx %llx %llx %llx %llx %llx\n", words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]);
+				for (int i = 0; i < 8; i++)
+					if (words[i] > 0x10000 && linux_syscall(mem, (long) more, sizeof(more), (long) words[i], 0, 0, 67) == sizeof(more))
+						LOG("applehost:     [%d] -> %llx %llx %llx %llx %llx %llx %llx %llx\n", i, more[0], more[1], more[2], more[3], more[4], more[5], more[6], more[7]);
+			}
+		}
+		if (mem >= 0)
+			linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
+	}
 	// what the code was saying: the strings of the cache that its registers and stack point to
 	for (int i = 0; i < 31 + 160; i++)
 	{
