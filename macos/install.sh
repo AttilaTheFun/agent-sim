@@ -297,7 +297,7 @@ put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }
 put "$D/build/src/external/dyld/dyld" /usr/local/libexec/darling/usr/lib/dyld
 K=$(find "$D/build/src/external/xnu" -name libsystem_kernel.dylib -type f | head -1)
 [ -n "$K" ] && put "$K" /usr/local/libexec/darling/usr/lib/system/libsystem_kernel.dylib
-"$HERE/build-applehost.sh" "$D"
+bash "$HERE/build-applehost.sh" "$D"
 put "$D/build/src/startup/mldr/mldr" /usr/local/libexec/darling/usr/libexec/darling/mldr
 S=$(find "$D/build/src/external/darlingserver" -maxdepth 2 -name darlingserver -type f | head -1)
 [ -n "$S" ] && put "$S" /usr/local/bin/darlingserver
