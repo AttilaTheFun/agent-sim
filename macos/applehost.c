@@ -146,6 +146,7 @@ static bool program_of(int pid, char* path, size_t room);
 static uint8_t audit_mine[48];
 static void audit_resolve(void);
 static void audit_store(bool session_too);
+static void audit_tell(void);
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 
