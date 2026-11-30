@@ -330,6 +330,47 @@ s = s.replace(old, """				// Darling's dyld, from Darling's own tree: the root's
 				load(path, CPU_TYPE_ARM64 == header.cputype ? header.cputype : header.cputype, true, NULL, lr);""")
 open(p, 'w').write(s)
 PY
+# mldr: a program of Darling's own, started inside a root of Apple's (by one of Apple's programs, whose system call
+# filter it inherits: any svc from below 2^46 is taken for Apple's code) is loaded above 2^46, where Darling's dyld
+# then puts its libraries too. Such a program is started with DYLD_ROOT_PATH naming Darling's tree
+# (/Volumes/SystemRoot/usr/local/libexec/darling): its libraries are not the root's.
+python3 - "$D/src/startup/mldr" <<'PY'
+import sys
+d = sys.argv[1]
+p = d + "/loader.c"
+s = open(p).read()
+if "mldr_load_high" not in s:
+    old = """		if (base == 0) {
+			mmap_hint = (void*)next_low_addr;
+			managed_slot = 1;
+		}
+"""
+    assert old in s
+    s = s.replace(old, old + """		extern int mldr_load_high;
+		if (mldr_load_high && header.filetype == MH_EXECUTE) {
+			mmap_hint = (void*)0x460000000000ULL;
+			managed_slot = 1;
+		}
+""", 1)
+    open(p, "w").write(s)
+p = d + "/mldr.c"
+s = open(p).read()
+if "mldr_load_high" not in s:
+    old = """	else
+		load(filename, 0, false, argv, &mldr_load_results);
+#else"""
+    assert old in s
+    s = s.replace(old, """	else
+	{
+		mldr_load_high = access("/System/Library/dyld/baked/map.txt", R_OK) == 0;
+		load(filename, 0, false, argv, &mldr_load_results);
+	}
+#else""", 1)
+    old = "static bool have_inherited_nofile = false;\n"
+    assert old in s
+    s = s.replace(old, old + "int mldr_load_high;\n", 1)
+    open(p, "w").write(s)
+PY
 cd "$D/build" && ninja system_loader system_kernel mldr darlingserver darling 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
 put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }
