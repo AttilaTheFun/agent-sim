@@ -1837,6 +1837,17 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				*out = 0x3ff;
 			ret = 0;
 		}
+		else if (args[0] && strcmp((const char*) args[0], "AMFI") == 0 && args[1] == 0x66 && args[2])
+		{
+			// amfi_launch_constraint_matches_process: does a process (its audit token) meet a launch constraint?
+			// It does: no signing policy here. (What is asked holds, at +0x30, where the reason for a "no" goes:
+			// zero. containermanagerd asks before it lets a program have a group's container; airportd would not
+			// start without the one for its logs.)
+			uint32_t* reason = *(uint32_t**) ((char*) args[2] + 0x30);
+			if (reason)
+				*reason = 0;
+			ret = 0;
+		}
 		else
 		{
 			ret = bsd(nr, args);
