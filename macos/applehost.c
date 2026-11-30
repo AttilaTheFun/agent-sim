@@ -1097,6 +1097,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			ret = bsd(nr, args);
 		break;
 	}
+	if (verbose && !trace_terse && nr == 92 && args[1] == 50 && ret == 0 && args[2])
+		LOG("applehost:   F_GETPATH(%ld) = \"%s\"\n", args[0], (const char*) args[2]);
+	if (verbose && !trace_terse && nr == 441 && args[0])
+		LOG("applehost:   guarded_open_np \"%s\" (flags 0x%lx)\n", (const char*) args[0], args[3]);
 	if (verbose && !trace_terse && (nr == 374 || nr == 375))
 	{
 		// kevent_qos / kevent_id: what was registered and what came back (an EV_ERROR's data is its errno)
