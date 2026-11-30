@@ -19,6 +19,7 @@
 #include <map>
 #include <IOKit/IOCFUnserialize.h>
 #include <mach/mach_time.h>
+#include "MetalHost.h"
 #import <Foundation/Foundation.h>
 
 // The service each connection was opened on (IOConnectGetService)
@@ -592,6 +593,7 @@ public:
 					// length (2 each), 2 and 8 bytes more, the four swizzle channels)
 					uint32_t reference = *(const uint32_t*) (asked + 0xb4);
 					m_textures[reference] = number;
+					hostTexture(reference, number, asked + 0xb8, size);
 					if (getenv("IOKITD_TRACE"))
 						fprintf(stderr, "iokitd: GPU texture %u is resource %u: type %u, format %u, usage 0x%x, %u by %u\n", reference, number, asked[0xb8] & 0xf,
 							*(const uint16_t*) (asked + 0xb9), *(const uint32_t*) (asked + 0xbb), *(const uint32_t*) (asked + 0xbf), *(const uint32_t*) (asked + 0xc3));
@@ -711,6 +713,88 @@ private:
 	// in and their length. There: the length again (8 bytes), then commands as a number, a size (with these 8
 	// bytes) and their arguments, as the plugin's encoders wrote them (macos/metal-probe/ops.py lists them).
 	// Done so far, in software: the clear of a render pass's color attachments. Everything else is skipped.
+	// The host's objects for this connection's: a resource's memory is a buffer of the host's over the same pages
+	// (its descriptor goes along), a texture one over that buffer's bytes, drawn by the host and copied back to
+	// them when a command buffer that wrote it is done.
+	enum : uint64_t { kHostBuffer = 1ull << 32, kHostTexture = 2ull << 32, kHostCommandBuffer = 3ull << 32, kHostQueue = 4ull << 32 };
+
+	MetalHost* host()
+	{
+		MetalHost* found = MetalHost::shared();
+		if (found && !m_hostBase)
+		{
+			m_hostBase = found->newClient();
+			vkmtl::Writer queue;
+			queue.u64(m_hostBase | kHostQueue);
+			found->send(vkmtl::kQueueNew, queue.bytes);
+		}
+		return found;
+	}
+
+	bool hostBuffer(uint32_t number)
+	{
+		MetalHost* to = host();
+		auto memory = m_memory.find(kMemoryResources + number);
+		if (!to || memory == m_memory.end())
+			return false;
+		if (m_hostBuffers.count(number))
+			return true;
+		vkmtl::Writer made;
+		made.u64(m_hostBase | kHostBuffer | number).u64(memory->second.size).u64(0).u64(0).u32(1).u32(1);
+		std::vector<uint8_t> answer;
+		if (!to->call(vkmtl::kBufferNew, made.bytes, &answer, memory->second.fd) || answer.size() < 8 || *(const int32_t*) answer.data() != 0)
+		{
+			fprintf(stderr, "iokitd: the Metal host did not take resource %u's memory\n", number);
+			return false;
+		}
+		m_hostBuffers[number] = *(const uint32_t*) (answer.data() + 4) != 0; // (whether the host keeps a copy of its own)
+		return true;
+	}
+
+	void hostTexture(uint32_t reference, uint32_t number, const uint8_t* packed, uint64_t bytes)
+	{
+		if (!hostBuffer(number))
+			return;
+		vkmtl::TextureDescription d = {};
+		d.textureType = packed[0] & 0xf;
+		d.pixelFormat = *(const uint16_t*) (packed + 1);
+		d.usage = *(const uint32_t*) (packed + 3);
+		d.width = *(const uint32_t*) (packed + 7);
+		d.height = *(const uint32_t*) (packed + 0xb);
+		d.depth = *(const uint32_t*) (packed + 0xf);
+		d.mipmapLevelCount = *(const uint16_t*) (packed + 0x13);
+		d.sampleCount = *(const uint16_t*) (packed + 0x15);
+		d.arrayLength = *(const uint16_t*) (packed + 0x17);
+		d.swizzle = *(const uint32_t*) (packed + 0x23);
+		vkmtl::Writer made;
+		made.u64(m_hostBase | kHostTexture | reference).u64(m_hostBase | kHostBuffer | number).put(&d, sizeof(d));
+		made.u64(0).u64(d.height ? bytes / d.height : 0).u32(0).u32(0);
+		std::vector<uint8_t> answer;
+		bool taken = host()->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+		if (taken)
+			m_hostTextures[reference] = true;
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU texture %u at the host: %s\n", reference, taken ? "made" : "refused");
+	}
+
+	// A render pass for the host, of the plugin's packed descriptor
+	void hostPass(const uint8_t* descriptor, vkmtl::Writer& commands)
+	{
+		vkmtl::Pass pass = {};
+		for (int i = 0; i < 8; i++)
+		{
+			const uint8_t* attachment = descriptor + 0x4c + i * 0x3c;
+			uint32_t reference = *(const uint32_t*) attachment, actions = *(const uint32_t*) (attachment + 0x14);
+			if (reference == 0 || !m_hostTextures.count(reference))
+				continue;
+			pass.color[i].texture = m_hostBase | kHostTexture | reference;
+			pass.color[i].loadAction = actions & 0xffff;
+			pass.color[i].storeAction = actions >> 16;
+			memcpy(pass.color[i].clear, attachment + 0x1c, sizeof(pass.color[i].clear));
+		}
+		commands.command(vkmtl::kCommandRenderPass, &pass, sizeof(pass));
+	}
+
 	void execute(uint32_t commandMemory)
 	{
 		auto found = m_memory.find(kMemoryShared + commandMemory);
@@ -742,6 +826,10 @@ private:
 		if (found == m_memory.end() || length > found->second.size)
 			return;
 		const uint8_t* stream = found->second.bytes;
+		MetalHost* to = host();
+		vkmtl::Writer commands;
+		uint32_t count = 0;
+		bool inPass = false;
 		for (size_t at = 8; at + 8 <= length; )
 		{
 			uint32_t command = *(const uint32_t*) (stream + at), size = *(const uint32_t*) (stream + at + 4);
@@ -750,9 +838,32 @@ private:
 			if (getenv("IOKITD_TRACE"))
 				fprintf(stderr, "iokitd: GPU command 0x%x, %u bytes\n", command, size - 8);
 			if (command == 0x1a && size - 8 >= 584)
-				renderPass(stream + at + 8);
+			{
+				if (!to)
+					renderPass(stream + at + 8);
+				else
+				{
+					if (inPass)
+						commands.command(vkmtl::kRenderEnd, nullptr, 0), count++;
+					hostPass(stream + at + 8, commands);
+					count++;
+					inPass = true;
+				}
+			}
 			at += size;
 		}
+		if (!to || count == 0)
+			return;
+		if (inPass)
+			commands.command(vkmtl::kRenderEnd, nullptr, 0), count++;
+		uint64_t commandBuffer = m_hostBase | kHostCommandBuffer | ++m_hostCommandBuffers;
+		vkmtl::Writer commit;
+		commit.u64(m_hostBase | kHostQueue).u64(commandBuffer).u32(count).u32(0).put(commands.bytes.data(), commands.bytes.size());
+		if (!to->send(vkmtl::kCommit, commit.bytes))
+			return;
+		uint32_t status = to->waitDone(commandBuffer);
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU command buffer done at the host: status %u\n", status);
 	}
 
 	// A render pass begins (command 0x1a, 584 bytes: MTLRenderPassDescriptor as the plugin packs it). Its eight
@@ -877,6 +988,8 @@ private:
 	struct ResourceInfo { uint16_t width, height; uint64_t size; };
 	std::map<uint32_t, ResourceInfo> m_resourceInfo;
 	std::map<uint32_t, uint32_t> m_textures; // the plugin's reference for a texture -> its resource
+	uint64_t m_hostBase = 0, m_hostCommandBuffers = 0;
+	std::map<uint32_t, bool> m_hostBuffers, m_hostTextures;
 	uint32_t m_commandQueues = 0, m_notificationQueues = 0, m_resources = 0, m_sharedMemories = 0;
 	uint64_t m_resourceCursor = 0x114000;
 };

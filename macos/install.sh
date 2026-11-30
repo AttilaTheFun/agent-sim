@@ -445,7 +445,7 @@ static kern_return_t own_port(mach_port_t* port)
 PY
 # ... with the services Apple's own programs look for (macos/iokitd), and, with IOKITD_TRACE in its environment, what
 # it is asked: every matching dictionary with how many services matched, and every IOServiceOpen
-cp "$HERE/iokitd/AppleServices.mm" "$D/src/external/iokitd/src/AppleServices.mm"
+cp "$HERE/iokitd/AppleServices.mm" "$HERE/iokitd/MetalHost.h" "$D/src/external/iokitd/src/"
 # (the routines iokitd does not have say so where its trace goes, not on a stdout nobody reads)
 sed -i 's/printf("STUB called: %s\\n", __FUNCTION__)/fprintf(stderr, "iokitd: stub %s\\n", __FUNCTION__)/' "$D/src/external/iokitd/src/stubs.c" "$D/src/external/iokitd/src/stubs-powermanagement.c"
 # (IOConnectSetNotificationPort, IOConnectGetService and IOServiceWaitQuiet are macos/iokitd's)
