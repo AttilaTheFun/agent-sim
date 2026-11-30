@@ -263,3 +263,22 @@ old = "			8, 32, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 40, 0 };"
 if old in s:
     s = s.replace(old, "			8, 32, 16, 4, 8, 4, 4, 8, 0, 0, 0, 0, 8, 8, 40, 0 };", 1)
     open(p, "w").write(s)
+
+# ... and two volume attributes were packed out of XNU's order (bsd/vfs/vfs_attrlist.c, getvolattrlist): the space
+# used comes right after the space available, the extended mount flags after the UUID. With either asked for, what
+# follows was read shifted (Time Machine's request has the space used: its device name came out empty).
+s = open(p).read()
+used = """	if (vol & ATTR_VOL_SPACEUSED) // x86Sim
+		getattr_put_u64(&p, (uint64_t) (sfs.f_blocks - sfs.f_bfree) * sfs.f_bsize);
+"""
+ext = """	if (vol & ATTR_VOL_MOUNTEXTFLAGS) // x86Sim: packed as XNU does, right after the mount flags
+		getattr_put_u32(&p, 0);
+"""
+avail = """	if (vol & ATTR_VOL_SPACEAVAIL)
+		getattr_put_u64(&p, (uint64_t) sfs.f_bavail * sfs.f_bsize);
+"""
+if used in s and ext in s and avail in s:
+    s = s.replace(used, "", 1).replace(ext, "", 1)
+    s = s.replace(avail, avail + used.replace(" // x86Sim", ""), 1)
+    s = s.replace("	if (vol & ATTR_VOL_QUOTA_SIZE)\n", ext.replace(" // x86Sim: packed as XNU does, right after the mount flags", "") + "	if (vol & ATTR_VOL_QUOTA_SIZE)\n", 1)
+    open(p, "w").write(s)
