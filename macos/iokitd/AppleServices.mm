@@ -738,7 +738,9 @@ public:
 					// length (2 each), 2 and 8 bytes more, the four swizzle channels)
 					uint32_t reference = *(const uint32_t*) (asked + 0xb4);
 					m_textures[reference] = number;
-					hostTexture(reference, number, asked + 0xb8, size);
+					// (the bytes from one row to the next, which the texture's layout states at +0x98: its memory is
+					// rounded up to whole pages, and its size divided by its height is no stride)
+					hostTexture(reference, number, asked + 0xb8, size, *(const uint64_t*) (asked + 0x98));
 					if (getenv("IOKITD_TRACE"))
 						fprintf(stderr, "iokitd: GPU texture %u is resource %u: type %u, format %u, usage 0x%x, %u by %u\n", reference, number, asked[0xb8] & 0xf,
 							*(const uint16_t*) (asked + 0xb9), *(const uint32_t*) (asked + 0xbb), *(const uint32_t*) (asked + 0xbf), *(const uint32_t*) (asked + 0xc3));
@@ -985,7 +987,7 @@ private:
 		return d;
 	}
 
-	void hostTexture(uint32_t reference, uint32_t number, const uint8_t* packed, uint64_t bytes)
+	void hostTexture(uint32_t reference, uint32_t number, const uint8_t* packed, uint64_t bytes, uint64_t stride)
 	{
 		if (!hostBuffer(number))
 			return;
@@ -997,7 +999,7 @@ private:
 		{
 			vkmtl::Writer made;
 			made.u64(m_hostBase | kHostTexture | reference).u64(m_hostBase | kHostBuffer | number).put(&d, sizeof(d));
-			made.u64(0).u64(d.height ? bytes / d.height : 0).u32(0).u32(0);
+			made.u64(0).u64(stride ? stride : d.height ? bytes / d.height : 0).u32(0).u32(0);
 			taken = host()->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 		}
 		if (!taken)
@@ -1008,7 +1010,7 @@ private:
 			made.u64(m_hostBase | kHostTexture | reference).put(&d, sizeof(d));
 			taken = host()->call(vkmtl::kTextureNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 			if (taken)
-				m_hostUploads[reference] = { number, d.width, d.height, d.depth, bytes };
+				m_hostUploads[reference] = { number, d.width, d.height, d.depth, bytes, stride };
 		}
 		if (taken)
 			m_hostTextures[reference] = true;
@@ -1073,7 +1075,14 @@ private:
 		const Upload& u = upload->second;
 		uint64_t length = u.bytes < memory->second.size ? u.bytes : memory->second.size;
 		uint64_t region[6] = { 0, 0, 0, u.width, u.height, u.depth ? u.depth : 1 };
-		uint64_t perImage = region[5] ? length / region[5] : length, perRow = u.height ? perImage / u.height : perImage;
+		uint64_t perImage = region[5] ? length / region[5] : length, perRow = u.stride ? u.stride : u.height ? perImage / u.height : perImage;
+		if (u.stride && u.height)
+		{
+			// (as much as the rows take, of the pages the memory is)
+			perImage = u.stride * u.height;
+			if (perImage * region[5] < length)
+				length = perImage * region[5];
+		}
 		vkmtl::Writer replace;
 		replace.u64(m_hostBase | kHostTexture | reference).put(region, sizeof(region)).u32(0).u32(0).u64(perRow).u64(perImage).u64(length);
 		replace.put(memory->second.bytes, length);
@@ -1744,7 +1753,7 @@ private:
 	uint64_t m_hostBase = 0, m_hostCommandBuffers = 0;
 	std::map<uint32_t, bool> m_hostBuffers, m_hostTextures, m_hostFunctions, m_hostPipelines, m_hostSurfaces;
 	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
-	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes; };
+	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
 	std::map<uint32_t, Upload> m_hostUploads;
 	std::map<uint32_t, bool> m_hostSamplers;
 	uint64_t m_lastBuffer[2][32] = {}; // (the buffer last bound to each vertex and fragment slot, as the host's)
