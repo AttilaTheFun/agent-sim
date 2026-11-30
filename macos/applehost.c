@@ -509,7 +509,34 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		memmove(&args[0], &args[1], 8 * sizeof(long));
 	}
 	if (verbose)
-		LOG("applehost: bsd %ld (%lx, %lx, %lx, %lx) from %llx\n", nr, args[0], args[1], args[2], args[3], mc->pc - 4);
+	{
+		// the calls whose first (or, for the -at ones, second) argument is a path, and what is written
+		static const short path_first[] = { 5, 10, 12, 15, 16, 33, 34, 56, 57, 58, 59, 132, 136, 137, 188, 190, 220, 221, 338, 340, 344, 345, 398, 0 };
+		static const short path_second[] = { 463, 464, 466, 469, 470, 472, 473, 475, 476, 0 };
+		const char* path = NULL;
+		for (int i = 0; path_first[i]; i++)
+			if (path_first[i] == nr)
+				path = (const char*) args[0];
+		for (int i = 0; path_second[i]; i++)
+			if (path_second[i] == nr)
+				path = (const char*) args[1];
+		if (path)
+			LOG("applehost: bsd %ld \"%s\" (%lx, %lx, %lx, %lx)\n", nr, path, args[0], args[1], args[2], args[3]);
+		else if ((nr == 4 || nr == 397) && args[1] && args[2] > 0)
+		{
+			char text[161];
+			long n = args[2] < 160 ? args[2] : 160;
+			for (long i = 0; i < n; i++)
+			{
+				char c = ((const char*) args[1])[i];
+				text[i] = c >= 32 && c < 127 ? c : '.';
+			}
+			text[n] = 0;
+			LOG("applehost: bsd %ld write(%ld, \"%s\", %ld)\n", nr, args[0], text, args[2]);
+		}
+		else
+			LOG("applehost: bsd %ld (%lx, %lx, %lx, %lx) from %llx\n", nr, args[0], args[1], args[2], args[3], mc->pc - 4);
+	}
 	long ret;
 	switch (nr)
 	{
