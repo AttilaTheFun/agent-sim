@@ -1207,6 +1207,10 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	if (!path)
 	{
 		LOG("applehost: started without a program (it is started by mldr, in place of a program of Apple's macOS)\n");
+		for (const char** a = apple; *a; a++)
+			LOG("applehost:   apple: %s\n", *a);
+		for (int i = 0; i < argc; i++)
+			LOG("applehost:   argv[%d]: %s\n", i, argv[i]);
 		return 71;
 	}
 	if (verbose)
