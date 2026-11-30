@@ -1078,7 +1078,9 @@ static bool has_key(const char** apple, const char* key)
 
 // a copy of the stack's vectors below the stack mldr made (its strings stay where they are), with XNU's apple strings
 // added, into exec_vectors; how many words
-static long exec_stack(uint64_t* sp, uint64_t program)
+static char executable_path[1100];
+
+static long exec_stack(uint64_t* sp, uint64_t program, const char* path)
 {
 	long argc = (long) sp[1];
 	const char** argv = (const char**) &sp[2];
@@ -1091,6 +1093,23 @@ static long exec_stack(uint64_t* sp, uint64_t program)
 		applec++;
 	const char* added[8];
 	int n = 0;
+	// (Darling's libSystem has used up, and blanked, the two that follow)
+	if (!has_key(apple, "stack_guard"))
+	{
+		uint64_t guard = 0;
+		linux_syscall((long) &guard, sizeof(guard), 0, 0, 0, 0, LINUX_NR_getrandom);
+		put_hex(put(apple_strings[n], "stack_guard="), guard & ~0xffull);
+		added[n] = apple_strings[n];
+		n++;
+	}
+	if (!has_key(apple, "malloc_entropy"))
+	{
+		uint64_t entropy[2] = { 0, 0 };
+		linux_syscall((long) entropy, sizeof(entropy), 0, 0, 0, 0, LINUX_NR_getrandom);
+		put_hex(put(put_hex(put(apple_strings[n], "malloc_entropy="), entropy[0]), ","), entropy[1]);
+		added[n] = apple_strings[n];
+		n++;
+	}
 	if (!has_key(apple, "ptr_munge"))
 	{
 		uint64_t token = 0;
@@ -1144,16 +1163,14 @@ static long exec_stack(uint64_t* sp, uint64_t program)
 		*p++ = (uint64_t) envp[i];
 	}
 	*p++ = 0;
-	for (long i = 0; i < applec; i++)
-	{
-		if (verbose)
-			LOG("applehost: apple[%ld] %s\n", i, apple[i]);
-		*p++ = (uint64_t) apple[i];
-	}
+	// XNU's first apple string
+	put(put(executable_path, "executable_path="), strlen(path) < 1000 ? path : "");
+	*p++ = (uint64_t) executable_path;
+	for (long i = 1; i < applec; i++)
+		if (apple[i][0])
+			*p++ = (uint64_t) apple[i];
 	for (int i = 0; i < n; i++)
 	{
-		if (verbose)
-			LOG("applehost: apple[+] %s\n", added[i]);
 		*p++ = (uint64_t) added[i];
 	}
 	*p++ = 0;
@@ -1200,10 +1217,12 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 			log_fd = LOG_FD;
 	}
 	// the program: the one mldr was asked to run (executable_path), not this one
-	const char* path = NULL;
-	for (const char** a = apple; *a; a++)
-		if (strncmp(*a, "executable_path=", 16) == 0)
-			path = *a + 16;
+	// (the first apple string; Darling's dyld has taken its "executable_path=" off)
+	const char* path = apple[0];
+	if (path && strncmp(path, "executable_path=", 16) == 0)
+		path += 16;
+	if (path && path[0] != '/')
+		path = NULL;
 	if (!path)
 	{
 		LOG("applehost: started without a program (it is started by mldr, in place of a program of Apple's macOS)\n");
@@ -1258,6 +1277,6 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	if (verbose)
 		LOG("applehost: the program at 0x%llx, Apple's dyld at 0x%llx, entry 0x%llx\n", program, dyld, entry);
 	// the stack mldr built (the program's header, argc, argv, envp, apple), remade for Apple's dyld
-	long words = exec_stack((uint64_t*) (argv - 2), program);
+	long words = exec_stack((uint64_t*) (argv - 2), program, path);
 	enter(entry, (uint64_t*) (argv - 2), t->apple_tsd, exec_vectors, words);
 }
