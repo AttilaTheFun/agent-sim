@@ -23,7 +23,9 @@
 #include <fcntl.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
+#include <stdarg.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -153,7 +155,9 @@ static uint64_t zero_tsd[512]; // a thread's TSD before its libpthread sets one:
 
 static bool verbose;
 static int log_fd = 2; // the process's stderr as it was at exec: Apple's code may point 2 elsewhere (dyld does, for process 1)
-#define LOG(...) _simple_dprintf(log_fd, __VA_ARGS__)
+// a whole line in one write: threads' lines stay apart
+static void log_line(const char* format, ...) __attribute__((format(printf, 1, 2)));
+#define LOG(...) log_line(__VA_ARGS__)
 static int trace_pid;
 static bool trace_terse; // a trace asked for by the root: without the system calls, which are too many to read across processes
 static uint64_t cache_base, cache_size;
@@ -170,6 +174,19 @@ static inline uint64_t get_tp(void)
 static inline void set_tp(uint64_t tp)
 {
 	__asm__ volatile("msr tpidr_el0, %0" : : "r"(tp));
+}
+
+static void log_line(const char* format, ...)
+{
+	char line[1200];
+	va_list list;
+	va_start(list, format);
+	int n = vsnprintf(line, sizeof(line), format, list);
+	va_end(list);
+	if (n > (int) sizeof(line) - 1)
+		n = sizeof(line) - 1;
+	if (n > 0)
+		linux_syscall(log_fd, (long) line, n, 0, 0, 0, 64 /* write */);
 }
 
 static struct thread_entry* thread_entry(long tid, bool make)
