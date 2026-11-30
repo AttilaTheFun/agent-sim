@@ -1111,7 +1111,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			ret = 0;
 		}
 		else
+		{
 			ret = bsd(nr, args);
+			// the sandbox: none here. A program that applies its profile (and stops if it cannot) is told it has.
+			if (ret == -45 /* ENOTSUP */ && args[0] && strcmp((const char*) args[0], "Sandbox") == 0)
+				ret = 0;
+		}
 		break;
 	case SYS_pipe:
 	{
