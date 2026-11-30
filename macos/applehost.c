@@ -1826,6 +1826,25 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			ret = own_sysctl(((const int*) args[0])[1], (void*) args[2], (size_t*) args[3], (const void*) args[4], (size_t) args[5]);
 			break;
 		}
+		if (args[1] == 4 && args[0] && ((const int*) args[0])[0] == 0 && ((const int*) args[0])[1] == 4
+			&& ((const int*) args[0])[2] == SYSCTL_OWN)
+		{
+			// one of ours' kind and format, which the sysctl tool asks for before it prints a value: an int, a
+			// 64-bit one or a string, by the value's size
+			unsigned index = (unsigned) ((const int*) args[0])[3];
+			ret = -2; // ENOENT
+			if (index < sizeof(own_sysctls) / sizeof(own_sysctls[0]) && args[2] && args[3] && *(size_t*) args[3] >= 6)
+			{
+				size_t length = own_sysctls[index].length;
+				uint32_t kind = 0x80000000 /* CTLFLAG_RD */ | (length == 4 ? 2 : length == 8 ? 4 : 3);
+				memcpy((void*) args[2], &kind, 4);
+				((char*) args[2])[4] = length == 4 ? 'I' : length == 8 ? 'Q' : 'A';
+				((char*) args[2])[5] = 0;
+				*(size_t*) args[3] = 6;
+				ret = 0;
+			}
+			break;
+		}
 		if (args[1] == 2 && args[0] && ((const int*) args[0])[0] == 0 && ((const int*) args[0])[1] == 3 && args[4])
 		{
 			// a name's numbers: the emulation's, or (a name it does not have) one of ours
@@ -2738,7 +2757,7 @@ static long audit_spawn(long nr, long* args)
 				session = audit_session_of((uint32_t) actions[2 + 6 * i + k]);
 	}
 	const char* const* environment = (const char* const*) args[4];
-	if (verbose)
+	if (verbose && !trace_terse)
 	{
 		const char* const* arguments = (const char* const*) args[3];
 		LOG("applehost[%d]: posix_spawn \"%s\" (\"%s\"), flags 0x%x, %d bytes of port actions, session %d\n", trace_pid,
