@@ -42,12 +42,19 @@ State (2026-11-30, macOS 27.0.1 26A434, in one Nimbus container lease):
   1200) with IOSurfaceRoot beside it. WindowServer looks up the display's surface, which applehost maps into it,
   and submits a first swap; iokitd writes each submitted frame to `/tmp/iomfb-frame-<n>.ppm` (black so far). It
   registers its hot-plug, power and vsync callbacks (notification ports; none is called yet).
-- What stops WindowServer now is Metal. macOS 27's has no software compositor: without an accelerator it waits
-  30 s (`WSSystemCanCompositeWithMetal`) and aborts, which is what `IOKITD_NO_ACCELERATOR` in iokitd's environment
-  shows. With the virtual Mac's accelerator (`AppleParavirtGPU`) published, Metal loads Apple's plugin for it, which
-  asks the host's side of the paravirtual GPU four questions and stops on the empty answers
-  (`compilerTargetInfo.shaderVersionMajor >= 2`). Answering that protocol, onto mtlvk as the simulator's Metal is,
-  is the next piece.
+- WindowServer runs with Apple's own Metal plugin for a virtual Mac's GPU (`AppleParavirtGPUMetalIOGPUFamily`,
+  unmodified): `macos/iokitd` answers the GPU's kernel interface as a virtual Mac's kernel does (device, queues,
+  resources, shared memory, submits; learnt with `macos/metal-probe` on a real one), applehost maps what a kernel
+  would map into the caller and carries the connection's traps. WindowServer finishes starting and serves;
+  loginwindow makes its session and runs its event loop (with `/private/var/db/.AppleSetupDone` in the root;
+  without it, it starts Language Chooser, which waits for Bluetooth). Command buffers arrive (some fifty in an
+  80 s boot) and are answered as done, but **not executed yet: nothing is drawn**. Executing them (the host's half
+  of the paravirtual GPU, onto mtlvk as the simulator's Metal is) is the next piece. macOS 27's WindowServer has no
+  software compositor: without an accelerator (`IOKITD_NO_ACCELERATOR`) it waits 30 s and aborts.
+- Programs are who their signatures say: entitlements, signing identifier, team, state and code hash come from the
+  code signature in the program's file (`csops`), every program is in the trust cache and meets launch constraints
+  (AMFI), and audit sessions exist (a session per login, in each message's sender token). Servers that vet their
+  callers (WindowServer, launchservicesd, containermanagerd and with it airportd, apsd, cloudd) work for it.
 - The system stays up: a minute in, about 100 processes run and launchd has restarted nothing critical. (Before,
   launchd began a reboot some 25 s in, "critical process crashes: runningboardd": the root has to look like an
   APFS volume on a disk that IOKit and DiskArbitration know, with Preboot a volume of its own.)
