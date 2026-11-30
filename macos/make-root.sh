@@ -102,6 +102,12 @@ cat > root/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist <<'PLIST'
 </plist>
 PLIST
 
+# Without Gatekeeper's daemon: syspolicyd never gets as far as taking requests here (it sets up CloudKit and a
+# network lookup first), and whoever asks it waits for ever. One who asks is authd, of every caller: checking a
+# caller's signature looks up a notarization ticket there, and loginwindow waited on authd. With no such service the
+# lookup fails at once, and the check goes on without a ticket.
+rm -f root/System/Library/LaunchDaemons/com.apple.security.syspolicy.plist
+
 # A script of one's own at boot, for looking at the running system: whatever is in
 # <root>/private/var/db/agent-sim-run.sh runs once as root, its output in /tmp/agent-sim-run.out outside.
 cat > root/System/Library/LaunchDaemons/dev.agent-sim.run.plist <<'PLIST'
