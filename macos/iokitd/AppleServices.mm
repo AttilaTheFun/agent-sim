@@ -1218,6 +1218,9 @@ private:
 			pass.color[i].loadAction = actions & 0xffff;
 			pass.color[i].storeAction = actions >> 16;
 			memcpy(pass.color[i].clear, attachment + 0x1c, sizeof(pass.color[i].clear));
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: GPU pass: color %d is texture %u, load %u, store %u, clear %.3f %.3f %.3f %.3f\n", i, reference, actions & 0xffff,
+					actions >> 16, pass.color[i].clear[0], pass.color[i].clear[1], pass.color[i].clear[2], pass.color[i].clear[3]);
 		}
 		commands.command(vkmtl::kCommandRenderPass, &pass, sizeof(pass));
 	}
