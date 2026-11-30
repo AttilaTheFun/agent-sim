@@ -217,7 +217,17 @@ static long mach_msg2(long* a)
 		header[5] = id;
 	}
 	long args[9] = { (long) data, (long) (uint32_t) options, send_size, rcv_size, rcv_name, (long) timeout, priority, (long) rcv_addr, 0 };
-	return mach(MACH_TRAP_mach_msg_overwrite, args);
+	if (verbose)
+		LOG("applehost: mach_msg2: options 0x%llx, id %u to 0x%x (reply to 0x%x), %u bytes, receive %u bytes on 0x%x\n", options, id,
+			remote, local, send_size, rcv_size, rcv_name);
+	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
+	if (verbose && (options & 2) && ret == 0)
+	{
+		const uint32_t* r = (const uint32_t*) (rcv_addr ? rcv_addr : data);
+		LOG("applehost: mach_msg2: received id %u, %u bytes: %x %x %x %x %x %x %x %x\n", r[5], r[1], r[6], r[7], r[8], r[9], r[10], r[11],
+			r[12], r[13]);
+	}
+	return ret;
 }
 
 static void answer(struct linux_mcontext* mc, long ret)
@@ -739,7 +749,7 @@ static long exec_stack(uint64_t* sp)
 	if (!has_key(apple, "main_stack"))
 	{
 		// the stack mldr made ends just below the commpage and grows down as far as the stack limit (8 MB by default)
-		uint64_t top = ((uint64_t) sp + 0xffff) & ~0xffffull, size = 8ull << 20;
+		uint64_t top = ((uint64_t) sp + 0x3fff) & ~0x3fffull, size = 8ull << 20;
 		char* p = put_hex(put(apple_strings[n], "main_stack="), top);
 		p = put_hex(put(p, ","), size);
 		p = put_hex(put(p, ","), top);
