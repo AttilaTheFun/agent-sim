@@ -90,7 +90,20 @@ public:
 	NSDictionary* matchingDictionary() override
 	{
 		NSString* name = [NSString stringWithUTF8String: m_name.c_str()];
-		return @{ @"IOProviderClass": name, @"IOClass": name };
+		NSMutableDictionary* matching = [NSMutableDictionary dictionaryWithDictionary: @{ @"IOProviderClass": name, @"IOClass": name }];
+		// (properties a matching dictionary may name directly, as IOBSDNameMatching does)
+		for (NSString* key in @[ @"BSD Name", @"Whole", @"Content", @"UUID" ])
+			if (m_properties[key])
+				matching[key] = m_properties[key];
+		return matching;
+	}
+
+	// a class this one inherits from (AppleAPFSVolume is an IOMedia)
+	const char* superclass = nullptr;
+
+	bool conformsTo(const char* className) override
+	{
+		return (superclass && strcmp(className, superclass) == 0) || IOService::conformsTo(className);
 	}
 
 	NSDictionary* getProperties() override { return m_properties; }
@@ -135,6 +148,49 @@ void registerAppleServices(ServiceRegistry* registry)
 	hidSystem->initMemory = initEventGlobals;
 	registry->registerService(hidSystem);
 	hidSystem->registerInPlane(kIOServicePlane, "IOHIDSystem", IORegistryEntry::root());
+
+	// The disk the root is on, as a Mac has it: an APFS container (disk3) with the system volume (disk3s1), the
+	// sealed snapshot of it that is mounted as / (disk3s1s1) and the data volume (disk3s5). applehost names
+	// /dev/disk3s1s1 as what the root is mounted from; diskarbitrationd describes disks from these, and
+	// runningboardd (which launchd restarts the system for) stops when its volume has no description.
+	struct { const char* name; const char* cls; bool whole; const char* role; const char* uuid; } media[] = {
+		{ "disk3", "AppleAPFSMedia", true, nullptr, "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0003" },
+		{ "disk3s1", "AppleAPFSVolume", false, "System", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0031" },
+		{ "disk3s1s1", "AppleAPFSSnapshot", false, "System", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0311" },
+		{ "disk3s5", "AppleAPFSVolume", false, "Data", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0035" },
+	};
+	IORegistryEntry* parent = IORegistryEntry::root();
+	int minor = 0;
+	for (auto& m : media)
+	{
+		NSMutableDictionary* properties = [NSMutableDictionary dictionaryWithDictionary: @{
+			@"BSD Name": [NSString stringWithUTF8String: m.name],
+			@"BSD Unit": @3,
+			@"BSD Major": @1,
+			@"BSD Minor": @(minor++),
+			@"Whole": m.whole ? @YES : @NO,
+			@"Leaf": m.whole ? @NO : @YES,
+			@"Content": m.whole ? @"EF57347C-0000-11AA-AA11-00306543ECAC" : @"41504653-0000-11AA-AA11-00306543ECAC",
+			@"Content Hint": m.whole ? @"EF57347C-0000-11AA-AA11-00306543ECAC" : @"41504653-0000-11AA-AA11-00306543ECAC",
+			@"UUID": [NSString stringWithUTF8String: m.uuid],
+			@"Size": @(494384795648ll),
+			@"Preferred Block Size": @4096,
+			@"Physical Block Size": @4096,
+			@"Removable": @NO,
+			@"Ejectable": @NO,
+			@"Writable": @YES,
+			@"Open": @YES,
+			@"IOClass": [NSString stringWithUTF8String: m.cls],
+		}];
+		if (m.role)
+			properties[@"Role"] = @[ [NSString stringWithUTF8String: m.role] ];
+		AppleService* service = new AppleService(m.cls, properties);
+		service->superclass = "IOMedia";
+		registry->registerService(service);
+		service->registerInPlane(kIOServicePlane, m.name, parent);
+		if (m.whole)
+			parent = service;
+	}
 
 	// Stand-ins by name (IOKITD_STAND_INS, separated by commas): services that only have to be there, each with a
 	// connection that takes every call. The list is the LaunchDaemon's (macos/make-root.sh), with the reason for each.
