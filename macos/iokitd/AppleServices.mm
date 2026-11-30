@@ -1113,8 +1113,13 @@ private:
 		AppleSurface* surface = found->second;
 		if (!m_hostSurfaces.count(surfaceID))
 		{
+			// (as long as its rows are, not the pages they are rounded up to: the host takes a surface's buffer for
+			// exactly its picture)
+			uint64_t length = (uint64_t) surface->bytesPerRow * surface->height;
+			if (length == 0 || length > surface->fdSize[0])
+				length = surface->fdSize[0];
 			vkmtl::Writer buffer;
-			buffer.u64(m_hostBase | kHostSurface | surfaceID).u64(surface->fdSize[0]).u64(0).u64(0).u32(1).u32(1);
+			buffer.u64(m_hostBase | kHostSurface | surfaceID).u64(length).u64(0).u64(0).u32(1).u32(1);
 			std::vector<uint8_t> answer;
 			if (!to->call(vkmtl::kBufferNew, buffer.bytes, &answer, surface->fd[0]) || answer.size() < 8 || *(const int32_t*) answer.data() != 0)
 			{
