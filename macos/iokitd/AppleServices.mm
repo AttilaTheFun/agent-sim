@@ -1388,8 +1388,6 @@ private:
 				break;
 			if (type == 0x10000 && length >= 12)
 			{
-				// (what is bound lasts as long as a submission's commands: over its passes and its pieces, no further)
-				memset(m_lastBuffer, 0, sizeof(m_lastBuffer));
 				uint32_t pieces = *(const uint32_t*) (commands + at + 8);
 				for (uint32_t i = 0; i < pieces && 12 + 8 * (i + 1) <= length; i++)
 				{
@@ -1412,6 +1410,7 @@ private:
 		uint32_t count = 0;
 		bool inPass = false;
 		bool boundHere[2][32] = {};
+		memset(m_lastBuffer, 0, sizeof(m_lastBuffer)); // (what is bound lasts as long as the stream of commands)
 		for (size_t at = 8; at + 8 <= length; )
 		{
 			uint32_t command = *(const uint32_t*) (stream + at), size = *(const uint32_t*) (stream + at + 4);
