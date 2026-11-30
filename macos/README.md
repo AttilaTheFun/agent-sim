@@ -43,14 +43,22 @@ State (2026-11-30, macOS 27.0.1 26A434, in one Nimbus container lease):
   and submits a first swap; iokitd writes each submitted frame to `/tmp/iomfb-frame-<n>.ppm` (black so far). It
   registers its hot-plug, power and vsync callbacks (notification ports; none is called yet).
 - WindowServer runs with Apple's own Metal plugin for a virtual Mac's GPU (`AppleParavirtGPUMetalIOGPUFamily`,
-  unmodified): `macos/iokitd` answers the GPU's kernel interface as a virtual Mac's kernel does (device, queues,
-  resources, shared memory, submits; learnt with `macos/metal-probe` on a real one), applehost maps what a kernel
-  would map into the caller and carries the connection's traps. WindowServer finishes starting and serves;
-  loginwindow makes its session and runs its event loop (with `/private/var/db/.AppleSetupDone` in the root;
-  without it, it starts Language Chooser, which waits for Bluetooth). Command buffers arrive (some fifty in an
-  80 s boot) and are answered as done, but **not executed yet: nothing is drawn**. Executing them (the host's half
-  of the paravirtual GPU, onto mtlvk as the simulator's Metal is) is the next piece. macOS 27's WindowServer has no
-  software compositor: without an accelerator (`IOKITD_NO_ACCELERATOR`) it waits 30 s and aborts.
+  unmodified), and what it draws is drawn: `macos/iokitd` answers the GPU's kernel interface as a virtual Mac's
+  kernel does (device, queues, resources, shared memory, submits; learnt with `macos/metal-probe` on a real one),
+  reads the plugin's command stream and hands it to **mtlvk**, x86Sim's Metal on Vulkan (Mesa's lavapipe without a
+  GPU; `boot.sh` starts one), which the iOS phones draw with too (`macos/iokitd/MetalHost.h`): shader functions
+  as the metallibs they arrive as, render pipelines from Metal's own packed descriptions, samplers, depth and
+  stencil states, textures over the program's memory, over IOSurfaces, or the host's own, and the dozen commands
+  WindowServer uses (render pass, pipeline, buffers, textures, samplers, viewport, scissor, draws). The probe's
+  triangle reads back right, and WindowServer's first frame is its startup gray, then black. applehost maps what a
+  kernel would map into the caller and carries the connection's traps.
+- WindowServer finishes starting and serves; the display says it is plugged in and WindowServer sets it up
+  (gamma, a swap). loginwindow makes its session and runs its event loop (with `/private/var/db/.AppleSetupDone`
+  in the root; without it, it starts Language Chooser, which waits for Bluetooth), but shows nothing yet: it is a
+  first boot with no user, and it waits on the installer's and Setup Assistant's services. No vsync is sent yet,
+  and each submitted frame's surface is not yet what the display shows (`MTLVK_DUMP_PASSES` writes every pass).
+  macOS 27's WindowServer has no software compositor: without an accelerator (`IOKITD_NO_ACCELERATOR`) it waits
+  30 s and aborts.
 - Programs are who their signatures say: entitlements, signing identifier, team, state and code hash come from the
   code signature in the program's file (`csops`), every program is in the trust cache and meets launch constraints
   (AMFI), and audit sessions exist (a session per login, in each message's sender token). Servers that vet their
