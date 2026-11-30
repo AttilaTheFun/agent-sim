@@ -1224,6 +1224,30 @@ private:
 				fprintf(stderr, "iokitd: GPU pass: color %d is texture %u, load %u, store %u, clear %.3f %.3f %.3f %.3f\n", i, reference, actions & 0xffff,
 					actions >> 16, pass.color[i].clear[0], pass.color[i].clear[1], pass.color[i].clear[2], pass.color[i].clear[3]);
 		}
+		// The depth and the stencil attachment come before the colors: the depth's texture at the start, its actions
+		// at +0x14 and the depth it is cleared to (a double) at +0x1c; the stencil's texture at +0x28, its actions
+		// at +0x3c and the value it is cleared to at +0x44. (A pipeline made for a depth or stencil format draws
+		// only in a pass that has the attachment: SwiftUI's renderer's.)
+		uint32_t depth = *(const uint32_t*) descriptor, stencil = *(const uint32_t*) (descriptor + 0x28);
+		if (depth && m_hostTextures.count(depth))
+		{
+			uint32_t actions = *(const uint32_t*) (descriptor + 0x14);
+			pass.depth.texture = m_hostBase | kHostTexture | depth;
+			pass.depth.loadAction = actions & 0xffff;
+			pass.depth.storeAction = actions >> 16;
+			memcpy(&pass.depth.clear[0], descriptor + 0x1c, 8);
+		}
+		if (stencil && m_hostTextures.count(stencil))
+		{
+			uint32_t actions = *(const uint32_t*) (descriptor + 0x3c);
+			pass.stencil.texture = m_hostBase | kHostTexture | stencil;
+			pass.stencil.loadAction = actions & 0xffff;
+			pass.stencil.storeAction = actions >> 16;
+			pass.stencil.clear[0] = *(const uint32_t*) (descriptor + 0x44);
+		}
+		if (getenv("IOKITD_TRACE") && (depth || stencil))
+			fprintf(stderr, "iokitd: GPU pass: depth is texture %u%s, stencil is texture %u%s\n", depth, pass.depth.texture ? "" : " (not at the host)",
+				stencil, pass.stencil.texture ? "" : " (not at the host)");
 		if (getenv("IOKITD_TRACE"))
 		{
 			// (the rest of the descriptor, to read the depth and stencil attachments out of: before the colors, and after)
