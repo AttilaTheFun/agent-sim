@@ -437,6 +437,9 @@ static struct thread_entry* adopt(uint64_t apple_tsd)
 		kernel_identity();
 	}
 	t->apple_tsd = apple_tsd;
+	// the emulation starts its threads with signals blocked; Apple's code needs its system calls delivered
+	unsigned long sigsys_bit = 1ul << (LINUX_SIGSYS - 1);
+	linux_syscall(1 /* SIG_UNBLOCK */, (long) &sigsys_bit, 0, 8, 0, 0, LINUX_NR_rt_sigprocmask);
 	return t;
 }
 
@@ -809,6 +812,8 @@ static void sigsys(int sig, void* info, void* uc)
 	// the signal mask the call left (sigprocmask and the like change it) is the one to return with, not the one
 	// saved at the trap
 	linux_syscall(0, 0, (long) ((char*) uc + UC_SIGMASK), 8, 0, 0, LINUX_NR_rt_sigprocmask);
+	// (never with SIGSYS blocked, whatever the call left: the next system call would kill the process)
+	*(unsigned long*) ((char*) uc + UC_SIGMASK) &= ~(1ul << (LINUX_SIGSYS - 1));
 	set_tp(t->apple_tsd);
 }
 
