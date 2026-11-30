@@ -432,6 +432,18 @@ public:
 		else if (selector == 83 && arguments->scalarOutputCount >= 1)
 			// the display's own surface, as a "port": WindowServer hands the number to IOSurfaceRoot's lookup (34)
 			arguments->scalarOutput[0] = kAppleSurfacePortBase | displaySurface()->id;
+		else if (selector == 7 && arguments->scalarOutputCount >= 1)
+			arguments->scalarOutput[0] = 0x11; // GetID, as a virtual Mac's display answers
+		else if (selector == 28 && arguments->scalarOutputCount >= 1)
+			arguments->scalarOutput[0] = 80; // GetDotPitch
+		else if (selector == 27 && arguments->structureOutput && arguments->structureOutputSize >= 3 * 257 * 4)
+		{
+			// GetGammaTable: three ramps of 257 steps, the identity as a virtual Mac's has it (each step 4 more)
+			uint32_t* table = (uint32_t*) arguments->structureOutput;
+			for (uint32_t channel = 0; channel < 3; channel++)
+				for (uint32_t i = 0; i < 257; i++)
+					table[channel * 257 + i] = i * 4;
+		}
 		else if (selector == 25 && arguments->scalarOutputCount >= 1)
 			// GetDigitalOutState: the display is connected (0, and WindowServer turns its power off again)
 			arguments->scalarOutput[0] = getenv("IOKITD_DIGITAL_OUT") ? strtoul(getenv("IOKITD_DIGITAL_OUT"), nullptr, 0) : 1;
