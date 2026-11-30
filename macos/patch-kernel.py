@@ -79,6 +79,49 @@ for name in ("/conversion/signal/sigaction.c", "/xnu_syscall/bsd/impl/signal/sig
     if u != t:
         open(src + name, "w").write(u)
 
+# a new thread, first thing: applehost gives it the kernel side's TSD before the emulation writes anything to "its TSD"
+# (which, until then, is the TSD of Apple's libpthread's thread: what was stored there Apple's libpthread freed at exit)
+p = src + "/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c"
+s = open(p).read()
+if "__darling_thread_adopt_hook" not in s:
+    old = """void pthread_entry_point_wrapper(void* self, int thread_port, void* funptr,
+		void* funarg, unsigned long stack_addr, unsigned int flags)
+{
+	sigexc_thread_setup();"""
+    assert old in s
+    s = s.replace(old, """void (*__darling_thread_adopt_hook)(void* self, int workqueue) = 0;
+
+void pthread_entry_point_wrapper(void* self, int thread_port, void* funptr,
+		void* funarg, unsigned long stack_addr, unsigned int flags)
+{
+	if (__darling_thread_adopt_hook)
+		__darling_thread_adopt_hook(self, 0);
+	sigexc_thread_setup();""", 1)
+    old = """void wqueue_entry_point_wrapper(void* self, int thread_port, void* stackaddr,
+		void* item, int reuse, int nevents)
+{
+	uintptr_t sp;
+
+	sigexc_thread_setup();"""
+    assert old in s
+    s = s.replace(old, """void wqueue_entry_point_wrapper(void* self, int thread_port, void* stackaddr,
+		void* item, int reuse, int nevents)
+{
+	uintptr_t sp;
+
+	if (__darling_thread_adopt_hook)
+		__darling_thread_adopt_hook(self, 1);
+	sigexc_thread_setup();""", 1)
+    open(p, "w").write(s)
+
+p = src + "/xnu_syscall/bsd/bsd_syscall_table.c"
+s = open(p).read()
+if "thread_adopt" not in s and "__darling_applehost_interface" in s:
+    s = s.replace("	bool* apple_userland;\n};", "	bool* apple_userland;\n	void (**thread_adopt)(void*, int);\n};", 1)
+    s = s.replace("		&darling_apple_userland,\n	};", "		&darling_apple_userland,\n		&__darling_thread_adopt_hook,\n	};", 1)
+    s = s.replace("extern bool darling_apple_userland;\n", "extern bool darling_apple_userland;\nextern void (*__darling_thread_adopt_hook)(void*, int);\n", 1)
+    open(p, "w").write(s)
+
 p = src + "/other/mach/lkm.c"
 s = open(p).read()
 if "darling_apple_userland" not in s:
@@ -104,6 +147,7 @@ extern void (*__darling_signal_exit_hook)(void*);
 extern void* (*__darling_app_handler_enter_hook)(void);
 extern void (*__darling_app_handler_exit_hook)(void*);
 extern bool darling_apple_userland;
+extern void (*__darling_thread_adopt_hook)(void*, int);
 
 struct darling_applehost_interface
 {
@@ -118,6 +162,7 @@ struct darling_applehost_interface
 	void* (**app_handler_enter)(void);
 	void (**app_handler_exit)(void*);
 	bool* apple_userland;
+	void (**thread_adopt)(void*, int);
 };
 
 __attribute__((visibility("default")))
@@ -130,6 +175,7 @@ const struct darling_applehost_interface* __darling_applehost_interface(void)
 		&__darling_signal_enter_hook, &__darling_signal_exit_hook,
 		&__darling_app_handler_enter_hook, &__darling_app_handler_exit_hook,
 		&darling_apple_userland,
+		&__darling_thread_adopt_hook,
 	};
 	return &interface;
 }

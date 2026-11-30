@@ -50,6 +50,7 @@ struct darling_applehost_interface
 	void* (**app_handler_enter)(void);
 	void (**app_handler_exit)(void*);
 	bool* apple_userland;
+	void (**thread_adopt)(void*, int);
 };
 extern const struct darling_applehost_interface* __darling_applehost_interface(void);
 static const struct darling_applehost_interface* kernel;
@@ -447,6 +448,21 @@ static uint64_t* kernel_identity(uint64_t self)
 	long none[9] = { 0 };
 	tsd[3] = (uint32_t) mach(MACH_TRAP_thread_self_, none);
 	return tsd;
+}
+
+// From the emulation, as a new thread's first act on the kernel side (before the emulation keeps anything in "the
+// thread's TSD"): the kernel side's identity of a thread of Apple's libpthread, or of a workqueue thread.
+static void thread_adopt_hook(void* self, int workqueue)
+{
+	if (!workqueue && ((uint64_t) self >= KERNEL_SIDE || !apple_thread_start))
+		return; // a thread of Darling's own libpthread
+	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
+	struct thread_entry* t = thread_entry(tid, true);
+	if (!t)
+		return;
+	t->native_tp = get_tp();
+	t->apple_tsd = (uint64_t) zero_tsd;
+	t->kernel_tsd = kernel_identity((uint64_t) self);
 }
 
 static struct thread_entry* adopt(uint64_t self, uint64_t apple_tsd)
@@ -1620,6 +1636,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	t->native_tp = get_tp();
 	t->apple_tsd = (uint64_t) zero_tsd;
 	t->kernel_tsd = (uint64_t*) (self + darling_tsd_offset);
+	*kernel->thread_adopt = thread_adopt_hook;
 	*kernel->signal_enter = signal_enter;
 	*kernel->signal_exit = signal_exit;
 	*kernel->app_handler_enter = app_handler_enter;
