@@ -18,6 +18,7 @@
 #include <string>
 #include <map>
 #include <IOKit/IOCFUnserialize.h>
+#include <mach/mach_time.h>
 #import <Foundation/Foundation.h>
 
 // The service each connection was opened on (IOConnectGetService)
