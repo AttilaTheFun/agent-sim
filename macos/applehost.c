@@ -282,6 +282,9 @@ static long mach(long nr, long* a)
 #define MACH_TRAP_task_self 28
 static uint64_t low_cursor = LOW_START;
 static char watch_pattern[128];
+static uint64_t watch_at[16]; // where the watched string was last found
+static int watch_found;
+static long watch_last[4];   // the call before: its number and first arguments
 static long watch_every = 50, watch_closely_from;
 static struct low_range
 {
@@ -338,6 +341,8 @@ static int find_in_heap(const char* pattern, bool quiet)
 					text[48] = 0;
 					if (!quiet)
 						LOG("applehost:   memory 0x%llx: %s\n", at + j, text);
+					if (found < 16)
+						watch_at[found] = at + j;
 					found++;
 				}
 		}
@@ -854,9 +859,31 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		static long calls;
 		static int last = -2;
 		long call = __atomic_add_fetch(&calls, 1, __ATOMIC_RELAXED);
+		// was one of the places it was at cut short where it lies (the same start, then an end before its own)?
+		size_t whole = strlen(watch_pattern) - (watch_pattern[strlen(watch_pattern) - 1] == '$');
+		for (int i = 0; i < watch_found && i < 16; i++)
+		{
+			char now[128];
+			long mem = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56);
+			long n = mem >= 0 ? linux_syscall(mem, (long) now, whole + 1, (long) watch_at[i], 0, 0, 67) : -1;
+			if (mem >= 0)
+				linux_syscall(mem, 0, 0, 0, 0, 0, 57);
+			if (n == (long) whole + 1 && memcmp(now, watch_pattern, whole) != 0 && memcmp(now, watch_pattern, 8) == 0)
+			{
+				now[whole] = 0;
+				LOG("applehost[%d]: watch: 0x%llx now holds \"%s\" (call %ld, bsd %ld next; the call before: bsd %ld (%lx, %lx, %lx))\n", trace_pid,
+					watch_at[i], now, call, nr, watch_last[0], watch_last[1], watch_last[2], watch_last[3]);
+				watch_at[i] = 0;
+			}
+		}
+		watch_last[0] = nr;
+		watch_last[1] = args[0];
+		watch_last[2] = args[1];
+		watch_last[3] = args[2];
 		if (call % watch_every == 0 || (watch_closely_from && call >= watch_closely_from && call < watch_closely_from + 400))
 		{
 			int now = find_in_heap(watch_pattern, true);
+			watch_found = now;
 			if (now != last)
 			{
 				LOG("applehost[%d]: watch: \"%s\" is %d times in memory at call %ld (bsd %ld next)\n", trace_pid, watch_pattern, now, call, nr);
