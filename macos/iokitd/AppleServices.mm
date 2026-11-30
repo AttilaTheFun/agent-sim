@@ -649,6 +649,28 @@ public:
 			arguments->structureOutputSize = used;
 			break;
 		}
+		case 260:
+			// A shader function: where its code is (a metallib, in the buffer that is the resource of the second word,
+			// from the offset and of the length that follow), then the operation that makes it (0xf, with the
+			// function's reference)
+			if (arguments->structureInput && arguments->structureInputSize >= 36)
+			{
+				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
+				hostFunction(*(const uint32_t*) (asked + 32), *(const uint32_t*) (asked + 4), *(const uint64_t*) (asked + 8), *(const uint64_t*) (asked + 16));
+			}
+			break;
+		case 257:
+			// An object is made: its reference, then the operation that makes it, as a number, a size, the reference
+			// again and what describes it. 0xe: a render pipeline, described as Metal itself packs one.
+			if (arguments->structureInput && arguments->structureInputSize >= 20)
+			{
+				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
+				uint32_t operation = *(const uint32_t*) (asked + 4), reference = *(const uint32_t*) (asked + 12);
+				uint32_t length = *(const uint32_t*) (asked + 16);
+				if (operation == 0xe && 20 + (uint64_t) length <= arguments->structureInputSize)
+					hostRenderPipeline(reference, asked + 20, length);
+			}
+			break;
 		case 28:
 			// a command queue's notifications go to a notification queue
 			if (arguments->scalarInputCount >= 2)
@@ -777,6 +799,127 @@ private:
 			fprintf(stderr, "iokitd: GPU texture %u at the host: %s\n", reference, taken ? "made" : "refused");
 	}
 
+	enum : uint64_t { kHostLibrary = 5ull << 32, kHostFunction = 6ull << 32, kHostPipeline = 7ull << 32 };
+
+	// (what the host says went wrong, at the end of an answer: a length and that many characters)
+	static std::string hostError(const std::vector<uint8_t>& answer, size_t at)
+	{
+		uint32_t length = 0;
+		if (at + 4 <= answer.size())
+			memcpy(&length, answer.data() + at, 4);
+		return at + 4 + length <= answer.size() ? std::string((const char*) answer.data() + at + 4, length) : std::string();
+	}
+
+	void hostFunction(uint32_t reference, uint32_t resource, uint64_t offset, uint64_t length)
+	{
+		MetalHost* to = host();
+		auto memory = m_memory.find(kMemoryResources + resource);
+		if (!to || memory == m_memory.end() || offset + length > memory->second.size)
+			return;
+		// the function's metallib is a library of the host's, of which it is the one function
+		vkmtl::Writer library;
+		library.u64(m_hostBase | kHostLibrary | reference).u64(length).put(memory->second.bytes + offset, length);
+		std::vector<uint8_t> answer;
+		std::string name;
+		if (to->call(vkmtl::kLibraryNew, library.bytes, &answer) && answer.size() >= 16 && *(const int32_t*) answer.data() == 0
+			&& *(const uint32_t*) (answer.data() + 4) >= 1)
+		{
+			uint32_t nameLength = *(const uint32_t*) (answer.data() + 12);
+			if (16 + (size_t) nameLength <= answer.size())
+				name.assign((const char*) answer.data() + 16, nameLength);
+		}
+		bool made = false;
+		if (!name.empty())
+		{
+			vkmtl::Writer function;
+			function.u64(m_hostBase | kHostFunction | reference).u64(m_hostBase | kHostLibrary | reference).u32((uint32_t) name.size()).u32(0);
+			function.put(name.data(), name.size());
+			made = to->call(vkmtl::kFunctionNew, function.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+		}
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU function %u (%llu bytes of resource %u) at the host: %s %s\n", reference, (unsigned long long) length, resource,
+				name.empty() ? "no library" : name.c_str(), made ? "made" : hostError(answer, 8).c_str());
+		if (made)
+			m_hostFunctions[reference] = true;
+	}
+
+	void hostRenderPipeline(uint32_t reference, const uint8_t* packed, uint32_t length)
+	{
+		MetalHost* to = host();
+		if (!to)
+			return;
+		PropertyList described;
+		described.start = packed;
+		described.size = length;
+		vkmtl::RenderPipeline pipeline = {};
+		uint32_t vertex = described.number(1, 0), fragment = described.number(2, 0);
+		pipeline.vertexFunction = vertex ? m_hostBase | kHostFunction | vertex : 0;
+		pipeline.fragmentFunction = fragment ? m_hostBase | kHostFunction | fragment : 0;
+		pipeline.rasterSampleCount = described.number(4, 1);
+		pipeline.alphaToCoverage = described.number(5, 0);
+		pipeline.alphaToOne = described.number(6, 0);
+		pipeline.rasterizationEnabled = described.number(7, 1);
+		pipeline.depthFormat = described.number(9, 0);
+		pipeline.stencilFormat = described.number(10, 0);
+		pipeline.inputPrimitiveTopology = described.number(11, 0);
+		for (int i = 0; i < 8; i++)
+			pipeline.color[i] = { 0, 0, 1, 0, 0, 1, 0, 0, 0xf, 0 }; // (Metal's defaults: no blending, one and zero, add, every channel)
+		PropertyList colors = described.object(8);
+		for (uint32_t i = 0; i < colors.count(); i++)
+		{
+			PropertyList color = colors.element(i);
+			uint32_t index = color.number(0, i);
+			if (!color.valid() || index >= 8)
+				continue;
+			vkmtl::ColorAttachment& c = pipeline.color[index];
+			c.pixelFormat = color.number(1, 0);
+			c.blendingEnabled = color.number(2, 0);
+			c.sourceRGB = color.number(3, 1);
+			c.destinationRGB = color.number(4, 0);
+			c.rgbOperation = color.number(5, 0);
+			c.sourceAlpha = color.number(6, 1);
+			c.destinationAlpha = color.number(7, 0);
+			c.alphaOperation = color.number(8, 0);
+			c.writeMask = color.number(9, 0xf);
+		}
+		std::vector<vkmtl::VertexLayout> layouts;
+		std::vector<vkmtl::VertexAttribute> attributes;
+		PropertyList vertices = described.object(3);
+		if (vertices.valid())
+		{
+			pipeline.hasVertexDescriptor = 1;
+			PropertyList list = vertices.object(0);
+			for (uint32_t i = 0; i < list.count(); i++)
+			{
+				PropertyList a = list.element(i);
+				if (a.valid())
+					attributes.push_back({ a.number(0, i), a.number(1, 0), a.number(2, 0), a.number(3, 0) });
+			}
+			list = vertices.object(1);
+			for (uint32_t i = 0; i < list.count(); i++)
+			{
+				PropertyList l = list.element(i);
+				if (l.valid())
+					layouts.push_back({ l.number(0, i), l.number(3, 0), l.number(1, 1), l.number(2, 1) });
+			}
+		}
+		pipeline.layouts = (uint32_t) layouts.size();
+		pipeline.attributes = (uint32_t) attributes.size();
+		vkmtl::Writer made;
+		made.u64(m_hostBase | kHostPipeline | reference).put(&pipeline, sizeof(pipeline));
+		if (!layouts.empty())
+			made.put(layouts.data(), layouts.size() * sizeof(layouts[0]));
+		if (!attributes.empty())
+			made.put(attributes.data(), attributes.size() * sizeof(attributes[0]));
+		std::vector<uint8_t> answer;
+		bool taken = to->call(vkmtl::kRenderPipelineNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU render pipeline %u (functions %u and %u, color format %u, %zu attributes) at the host: %s\n", reference, vertex,
+				fragment, pipeline.color[0].pixelFormat, attributes.size(), taken ? "made" : hostError(answer, 8).c_str());
+		if (taken)
+			m_hostPipelines[reference] = true;
+	}
+
 	// A render pass for the host, of the plugin's packed descriptor
 	void hostPass(const uint8_t* descriptor, vkmtl::Writer& commands)
 	{
@@ -849,6 +992,21 @@ private:
 					count++;
 					inPass = true;
 				}
+			}
+			else if (to && inPass && command == 0x74 && size - 8 >= 4)
+			{
+				// setRenderPipelineState: the pipeline's reference
+				uint64_t pipeline = m_hostBase | kHostPipeline | *(const uint32_t*) (stream + at + 8);
+				commands.command(vkmtl::kRenderPipeline, &pipeline, 8);
+				count++;
+			}
+			else if (to && inPass && command == 0x1 && size - 8 >= 8)
+			{
+				// drawPrimitives, small: the primitive's type, then the first vertex and how many (16 bits each)
+				const uint8_t* a = stream + at + 8;
+				uint32_t draw[6] = { *(const uint32_t*) a, *(const uint16_t*) (a + 4), *(const uint16_t*) (a + 6), 1, 0, 0 };
+				commands.command(vkmtl::kRenderDraw, draw, sizeof(draw));
+				count++;
 			}
 			at += size;
 		}
@@ -989,7 +1147,7 @@ private:
 	std::map<uint32_t, ResourceInfo> m_resourceInfo;
 	std::map<uint32_t, uint32_t> m_textures; // the plugin's reference for a texture -> its resource
 	uint64_t m_hostBase = 0, m_hostCommandBuffers = 0;
-	std::map<uint32_t, bool> m_hostBuffers, m_hostTextures;
+	std::map<uint32_t, bool> m_hostBuffers, m_hostTextures, m_hostFunctions, m_hostPipelines;
 	uint32_t m_commandQueues = 0, m_notificationQueues = 0, m_resources = 0, m_sharedMemories = 0;
 	uint64_t m_resourceCursor = 0x114000;
 };

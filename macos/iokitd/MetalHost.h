@@ -42,6 +42,18 @@ struct TextureDescription
 	uint32_t swizzle, allowGPUOptimizedContents;
 };
 
+// (VKMTL_RPS_NEW: a render pipeline, then its vertex layouts and attributes)
+struct ColorAttachment { uint32_t pixelFormat, blendingEnabled, sourceRGB, destinationRGB, rgbOperation, sourceAlpha, destinationAlpha, alphaOperation, writeMask, pad; };
+struct RenderPipeline
+{
+	uint64_t vertexFunction, fragmentFunction;
+	ColorAttachment color[8];
+	uint32_t depthFormat, stencilFormat, rasterSampleCount, alphaToCoverage, alphaToOne, rasterizationEnabled;
+	uint32_t inputPrimitiveTopology, hasVertexDescriptor, layouts, attributes;
+};
+struct VertexLayout { uint32_t index, stride, stepFunction, stepRate; };
+struct VertexAttribute { uint32_t index, format, offset, bufferIndex; };
+
 struct Attachment
 {
 	uint64_t texture;
@@ -251,6 +263,78 @@ private:
 			close(m_socket);
 		m_socket = -1;
 		return false;
+	}
+};
+
+// Metal's own packing of a pipeline's description (MTLSerializer's compact property list): a count, then that many
+// properties as a key, a size and the value; a value that is an object is the offset of it from the list's start,
+// a list of objects is a count and that many such offsets from its own start.
+struct PropertyList
+{
+	const uint8_t* start = nullptr;
+	size_t size = 0;
+
+	bool valid() const { return start && size >= 1; }
+
+	// a property's value, by its key
+	const uint8_t* find(uint8_t key, uint8_t* length) const
+	{
+		if (!valid())
+			return nullptr;
+		size_t at = 1;
+		for (uint32_t i = 0; i < start[0] && at + 2 <= size; i++)
+		{
+			uint8_t k = start[at], n = start[at + 1];
+			if (at + 2 + n > size)
+				return nullptr;
+			if (k == key)
+			{
+				*length = n;
+				return start + at + 2;
+			}
+			at += 2 + n;
+		}
+		return nullptr;
+	}
+
+	uint32_t number(uint8_t key, uint32_t otherwise) const
+	{
+		uint8_t length = 0;
+		const uint8_t* value = find(key, &length);
+		if (!value || length == 0)
+			return otherwise;
+		uint32_t v = 0;
+		memcpy(&v, value, length < 4 ? length : 4);
+		return v;
+	}
+
+	// an object of this list (what is left of the list from its offset on)
+	PropertyList object(uint8_t key) const
+	{
+		PropertyList found;
+		uint32_t offset = number(key, 0);
+		if (offset && offset < size)
+		{
+			found.start = start + offset;
+			found.size = size - offset;
+		}
+		return found;
+	}
+
+	// (this, taken as a list of objects) how many, and one of them
+	uint32_t count() const { uint32_t n = 0; if (start && size >= 4) memcpy(&n, start, 4); return n; }
+	PropertyList element(uint32_t index) const
+	{
+		PropertyList found;
+		uint32_t offset = 0;
+		if (index < count() && 4 + 4 * (index + 1) <= size)
+			memcpy(&offset, start + 4 + 4 * index, 4);
+		if (offset && offset < size)
+		{
+			found.start = start + offset;
+			found.size = size - offset;
+		}
+		return found;
 	}
 };
 
