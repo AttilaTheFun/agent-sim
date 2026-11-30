@@ -348,8 +348,26 @@ public:
 				return kIOReturnNotFound;
 			surface = found->second;
 		}
+		else if (selector == 35 && arguments->scalarInputCount >= 1 && arguments->scalarOutputCount >= 1)
+		{
+			// A Mach port for a surface (IOSurfaceCreateMachPort): how one program hands a surface to another,
+			// CoreAnimation a layer's contents to WindowServer. A kernel makes a port of its own; here the port is
+			// a fileport of a small file that names the surface, which applehost makes on the caller's side from
+			// this word ('APOR', the ID below; the file is the surface's memory of kind 3) and reads on the side
+			// of whoever looks the port up (selector 34), where it puts the surface's number as iokitd takes it.
+			uint32_t id = (uint32_t) arguments->scalarInput[0];
+			if (!gAppleSurfaces.count(id))
+				return kIOReturnNotFound;
+			arguments->scalarOutput[0] = 0x41504f5200000000ull | id;
+			return kIOReturnSuccess;
+		}
 		else if (selector == 1 || selector == 14 || selector == 15)
 			return kIOReturnSuccess; // release, the use count up and down: nothing is freed yet
+		else if (selector == 5 || selector == 9 || selector == 11 || selector == 20 || selector == 21 || selector == 22 || selector == 24
+			|| selector == 27 || selector == 33 || selector == 46 || selector == 47)
+			// (what is set on a surface and read by nobody here: its color matrix, values and attachments, whether
+			// it may be purged, who owns it, timestamps, its origin and extents)
+			return kIOReturnSuccess;
 		if (!surface)
 			return kIOReturnUnsupported;
 		if (!arguments->structureOutput || arguments->structureOutputSize < 128)
@@ -371,6 +389,25 @@ public:
 			return kIOReturnSuccess;
 		}
 		auto found = gAppleSurfaces.find(type / 4);
+		if (found != gAppleSurfaces.end() && type % 4 == 3)
+		{
+			// (the file that names the surface, for its port: selector 35)
+			static std::map<uint32_t, int> names;
+			if (!names.count(type / 4))
+			{
+				void* mapped = nullptr;
+				int made = appleSurfaceFile(0x1000, &mapped);
+				if (made < 0 || !mapped || mapped == MAP_FAILED)
+					return kIOReturnNoMemory;
+				uint64_t words[2] = { 0x41535246504f5254ull /* "ASRFPORT" */, type / 4 };
+				memcpy(mapped, words, sizeof(words));
+				munmap(mapped, 0x1000);
+				names[type / 4] = made;
+			}
+			*fd = names[type / 4];
+			*size = 0x1000;
+			return kIOReturnSuccess;
+		}
 		if (found == gAppleSurfaces.end() || type % 4 > 2 || found->second->fd[type % 4] < 0)
 			return kIOReturnNotFound;
 		*fd = found->second->fd[type % 4];

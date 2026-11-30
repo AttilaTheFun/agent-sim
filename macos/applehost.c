@@ -503,6 +503,36 @@ static long client_memory(uint32_t connection, uint32_t reply_port, uint32_t mem
 	return result;
 }
 
+// A surface's Mach port (IOSurfaceCreateMachPort; macos/iokitd/AppleServices.mm, selector 35): iokitd answers a
+// word that names the surface ('APOR', the ID below), and the port is made here: a fileport of the small file of
+// iokitd's that names the surface, which goes to another program in a message as any port does.
+static uint32_t surface_port(uint32_t connection, uint32_t reply_port, uint32_t surface)
+{
+	uint32_t ask[20] = { 0x1513, 36, connection, reply_port, 0, 3100, 0, 1, surface * 4 + 3 };
+	long ask_args[9] = { (long) ask, 3, 36, sizeof(ask), reply_port, 0, 0, 0, 0 };
+	if (mach(MACH_TRAP_mach_msg_overwrite, ask_args) != 0 || !(ask[0] & 0x80000000u) || ask[6] != 1)
+		return 0;
+	return ask[7];
+}
+
+// ... and the surface such a port stands for, where a program looks one up (selector 34): the file's second word,
+// as the number iokitd takes for a surface's port (0x53000000 | ID). 0: not such a port.
+static uint32_t surface_of_port(uint32_t port)
+{
+	long fd_args[9] = { port };
+	long fd = bsd(431 /* fileport_makefd */, fd_args);
+	if (fd < 0)
+		return 0;
+	uint64_t words[2] = { 0, 0 };
+	long read_args[9] = { fd, (long) words, sizeof(words), 0 };
+	long got = bsd(153 /* pread */, read_args);
+	long close_args[9] = { fd };
+	bsd(6 /* close */, close_args);
+	if (got != sizeof(words) || words[0] != 0x41535246504f5254ull)
+		return 0;
+	return 0x53000000u | (uint32_t) words[1];
+}
+
 // A word of an answer from iokitd that names memory of the connection where a kernel's answer has an address (the
 // GPU's shared regions and queues; macos/iokitd/AppleServices.mm, clientMemoryWord): 0x415056 in its top 24 bits,
 // then 16 bits of which memory and 24 of an offset into it. The memory is mapped here once for a connection and the
@@ -766,6 +796,16 @@ static long mach_msg2(long* a)
 	}
 	bool request = (options & 3) == 3 && data && send_size >= 24 && id < 0x10000000;
 	uint32_t request_flavor = request && send_size >= 40 ? ((const uint32_t*) data)[9] : 0;
+	if (request && id == 2865 && send_size >= 48 && ((const uint32_t*) data)[8] == 34 && ((const uint32_t*) data)[9] >= 1)
+	{
+		// (IOSurfaceLookupFromMachPort: the port, a scalar, becomes the surface it stands for)
+		uint64_t* scalar = (uint64_t*) ((char*) data + 40);
+		uint32_t surface = surface_of_port((uint32_t) *scalar);
+		if (verbose)
+			LOG("applehost[%d]: a surface is looked up by its port 0x%llx: %s 0x%x\n", trace_pid, (unsigned long long) *scalar, surface ? "surface" : "not one of ours", surface);
+		if (surface)
+			*scalar = surface;
+	}
 	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
 	if (request && ret == 0)
 	{
@@ -805,7 +845,22 @@ static long mach_msg2(long* a)
 			client_memory_words(remote, local, (char*) r + 40, r[9]);
 			uint32_t* scalars = (uint32_t*) ((char*) r + 40 + ((r[9] + 3) & ~3u));
 			if (scalars[0] <= 16 && (char*) (scalars + 1) + 8 * scalars[0] <= (char*) r + r[1])
+			{
 				client_memory_words(remote, local, (char*) (scalars + 1), 8 * scalars[0]);
+				for (uint32_t i = 0; i < scalars[0]; i++)
+				{
+					uint64_t word;
+					memcpy(&word, (char*) (scalars + 1) + 8 * i, 8);
+					if ((word >> 32) == 0x41504f52)
+					{
+						// (a surface's port: surface_port)
+						uint64_t port = surface_port(remote, local, (uint32_t) word);
+						if (verbose)
+							LOG("applehost[%d]: surface %u's port: 0x%llx\n", trace_pid, (uint32_t) word, (unsigned long long) port);
+						memcpy((char*) (scalars + 1) + 8 * i, &port, 8);
+					}
+				}
+			}
 		}
 		if (r[5] == 2965 && r[8] == 0 && r[9] >= 128 && r[1] >= 40 + r[9])
 		{
