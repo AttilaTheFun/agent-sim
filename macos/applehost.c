@@ -2225,6 +2225,15 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				*asked[1] = pid;
 			if (asked[2])
 				*asked[2] = pid;
+			if (asked[3] && asked[4])
+			{
+				// (... and its program's path: the room's address, then the buffer's)
+				char path[1024];
+				uint64_t need = program_of((int) pid, path, sizeof(path)) ? strlen(path) + 1 : 0;
+				if (need && *asked[3] >= need)
+					memcpy(asked[4], path, need);
+				*asked[3] = need;
+			}
 			ret = 0;
 		}
 		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0xb6 && args[2])
@@ -2267,11 +2276,13 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			}
 			if (asked[0x60 / 8])
 				*(uint64_t*) asked[0x60 / 8] = 0; // (no entitlements said here: csops answers those)
-			if (asked[0x80 / 8])
-			{
-				uint32_t token[8] = { 0xffffffffu, 0, 0, 0, 0, (uint32_t) pid, 0, (uint32_t) asked[1] };
-				memcpy((void*) asked[0x80 / 8], token, sizeof(token));
-			}
+			// (its audit token, at +0x10 for the call that asks for the token alone, and at +0x80)
+			for (int at = 0x10; at <= 0x80; at += 0x70)
+				if (asked[at / 8])
+				{
+					uint32_t token[8] = { 0xffffffffu, 0, 0, 0, 0, (uint32_t) pid, 0, (uint32_t) asked[1] };
+					memcpy((void*) asked[at / 8], token, sizeof(token));
+				}
 			if (asked[0x88 / 8])
 				*(uint32_t*) asked[0x88 / 8] = (uint32_t) pid;
 			if (asked[0x90 / 8])
