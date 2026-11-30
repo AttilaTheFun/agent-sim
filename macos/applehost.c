@@ -279,14 +279,17 @@ static void find_in_heap(const char* pattern)
 		return;
 	static char chunk[0x10000 + 64];
 	size_t length = strlen(pattern);
+	bool at_end = length > 1 && pattern[length - 1] == '$'; // "...$": only where the string ends there
+	if (at_end)
+		length--;
 	unsigned count = low_count < sizeof(low_ranges) / sizeof(low_ranges[0]) ? low_count : sizeof(low_ranges) / sizeof(low_ranges[0]);
 	int found = 0;
-	for (unsigned i = 0; i < count && found < 12; i++)
-		for (uint64_t at = low_ranges[i].address; at < low_ranges[i].address + low_ranges[i].size && found < 12; at += 0x10000)
+	for (unsigned i = 0; i < count && found < 40; i++)
+		for (uint64_t at = low_ranges[i].address; at < low_ranges[i].address + low_ranges[i].size && found < 40; at += 0x10000)
 		{
 			long n = linux_syscall(fd, (long) chunk, sizeof(chunk), (long) at, 0, 0, 67 /* pread64 */);
 			for (long j = 0; j + (long) length + 24 <= n && j < 0x10000; j++)
-				if (chunk[j] == pattern[0] && memcmp(chunk + j, pattern, length) == 0)
+				if (chunk[j] == pattern[0] && memcmp(chunk + j, pattern, length) == 0 && (!at_end || chunk[j + length] == 0))
 				{
 					char text[49];
 					for (int k = 0; k < 48; k++)
