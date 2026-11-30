@@ -205,6 +205,7 @@ static struct thread_entry* thread_entry(long tid, bool make)
 #define SYS_audit_session_self 428
 #define SYS_coalition 458
 #define SYS_coalition_info 459
+#define SYS_coalition_ledger 532
 #define SYS_dup2 90
 #define SYS_mprotect 74
 #define SYS_madvise 75
@@ -744,6 +745,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = 0;
 		break;
 	}
+	case SYS_coalition_ledger:
+		ret = 0; // limits on a coalition's ledger: none kept
+		break;
 	case SYS_coalition_info:
 		// (flavor, &cid, buffer, &size): nothing measured
 		if (args[2] && args[3])
