@@ -63,6 +63,9 @@ mv root/sbin/mount root/sbin/mount.apple
 printf '%s\n' '#!/bin/sh' "# In a container the boot volumes are already there: the mount phases launchd runs at boot (mount -P <n>) have" "# nothing to do. Anything else is Apple's mount." '[ "$1" = "-P" ] && exit 0' 'exec /sbin/mount.apple "$@"' > root/sbin/mount
 chmod 755 root/sbin/mount
 
+# the first-boot setup is taken as done: loginwindow shows its window instead of starting Language Chooser, which
+# waits for a Bluetooth controller's state before anything else
+touch root/private/var/db/.AppleSetupDone
 # Darling's IOKit server, started by Apple's launchd: a program of Darling's own, with Darling's libraries
 # (IOKITD_STAND_INS: services that are only there, with connections that take any call. The TimeSync driver's three:
 # clocksyncd waits for them, and WindowServer waits for clocksyncd's answer when it starts.)
