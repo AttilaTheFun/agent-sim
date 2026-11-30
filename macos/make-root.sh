@@ -4,7 +4,6 @@
 #   macos/make-root.sh <work directory> [build]          (default build 26A434, macOS 27.0.1)
 # Needs ~90 GB free while it runs (the restore image is deleted when its parts are out) and leaves <work>/root
 # (~30 GB: the system volume, 23 GB, and the baked cache, 6.6 GB). Run as root on arm64 Linux with /dev/fuse.
-# The steps are the ones run by hand on 2026-11-29/30; as one script they have not been run end to end yet.
 set -e
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 W=${1:?usage: make-root.sh <work directory> [build]}
@@ -30,10 +29,24 @@ URL=$(ipsw download ipsw --device $DEVICE --build "$BUILD" --urls | tail -1)
 ipsw extract --dyld --dyld-arch arm64e --device $DEVICE mac.ipsw -o cache
 ipsw extract --dmg fs mac.ipsw -o fs
 find fs -name '*.aea' | while read -r f; do ipsw fw aea "$f" -o fs && rm -f "$f"; done
+# the cryptexes (the system's: libraries that are in no cache, such as loginwindow's libLaunchServicesSupport; the
+# applications': Safari), which a Mac mounts under Preboot
+for kind in sys app; do
+	ipsw extract --dmg $kind --device $DEVICE mac.ipsw -o cx-$kind
+	find cx-$kind -name '*.aea' | while read -r f; do ipsw fw aea "$f" -o cx-$kind && rm -f "$f"; done
+	# (apfs-fuse takes no comma in a path, and the directory is named after the device)
+	mv "$(find cx-$kind -name '*.dmg' | head -1)" cx-$kind.dmg
+done
 rm -f mac.ipsw
 mkdir -p mnt && apfs-fuse -o allow_other "$(ls fs/*.dmg | head -1)" mnt
 mkdir -p root && cp -a mnt/root/. root/
 DYLD=$(pwd)/mnt/root/usr/lib/dyld
+CRYPTEXES=root/System/Volumes/Preboot/Cryptexes
+mkdir -p cxm $CRYPTEXES/OS $CRYPTEXES/App
+apfs-fuse -o allow_other cx-sys.dmg cxm && cp -a cxm/root/. $CRYPTEXES/OS/ && fusermount3 -u cxm
+apfs-fuse -o allow_other cx-app.dmg cxm && cp -a cxm/root/. $CRYPTEXES/App/ && fusermount3 -u cxm
+# (its caches as Apple ships them: the baked one below is the one used)
+rm -rf $CRYPTEXES/OS/System/Library/dyld cx-sys.dmg cx-app.dmg cx-sys cx-app
 
 # /private/etc and /private/var are the Data volume's, from its template
 cp -a root/System/Library/Templates/Data/. root/
