@@ -1932,6 +1932,18 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			}
 			break;
 		}
+		// kern.hostid, which the emulation does not have: 0, as a Mac's is. libbsm reads it for the host of an
+		// audit session's terminal, and loginwindow gives a login up when that fails ("Error calling set terminal").
+		if (args[1] == 2 && args[0] && ((const int*) args[0])[0] == 1 && ((const int*) args[0])[1] == 11)
+		{
+			size_t* length = (size_t*) args[3];
+			if (args[2] && length && *length >= 4)
+				memset((void*) args[2], 0, 4);
+			if (length)
+				*length = 4;
+			ret = 0;
+			break;
+		}
 		// kern.osversion: the build of the root's own system (the emulation names the one Darling was made for)
 		if (os_build[0] && args[1] == 2 && args[0] && ((const int*) args[0])[0] == 1 && ((const int*) args[0])[1] == 65)
 		{
