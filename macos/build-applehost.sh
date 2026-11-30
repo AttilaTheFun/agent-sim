@@ -12,7 +12,7 @@ SDKB=$D/build/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
 LD=$D/build/src/external/cctools-port/cctools/ld64/src/aarch64-apple-darwin20-ld
 clang -target arm64-apple-macos11 -nostdinc -isystem "$(clang -print-resource-dir)/include" -isystem "$SDKB/usr/include" -isystem "$SDK/usr/include" \
 	-O1 -Wall -Wno-deprecated-declarations -fno-stack-protector --ld-path="$LD" -nostdlib -o "$OUT.new" "$HERE/applehost.c" \
-	-L/usr/local/libexec/darling/usr/lib -lSystem -Wl,-syslibroot,/usr/local/libexec/darling -Wl,-image_base,0x470000000000 \\
+	-L/usr/local/libexec/darling/usr/lib -lSystem -Wl,-syslibroot,/usr/local/libexec/darling -Wl,-image_base,0x470000000000 \
 	-Wl,-dyld_env,DYLD_ROOT_PATH=/Volumes/SystemRoot/usr/local/libexec/darling
 mv "$OUT.new" "$OUT"
 file "$OUT" | cut -c1-120
