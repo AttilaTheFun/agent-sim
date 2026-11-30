@@ -175,6 +175,51 @@ static long mach(long nr, long* a)
 	return ((call9) __mach_syscall_table[nr])(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
 }
 
+// mach_msg2_trap (macOS 13's mach_msg): the message's header travels in registers and the options are 64 bits wide.
+// Darling's emulation has the trap it replaced, mach_msg_overwrite_trap, which reads the header from the message.
+#define MACH_TRAP_mach_msg_overwrite 32
+#define MACH_TRAP_mach_msg2 47
+#define MACH64_SEND_MSG 1ull
+#define MACH64_MSG_VECTOR 0x0000000100000000ull
+
+struct mach_msg_vector
+{
+	uint64_t data, rcv_addr;
+	uint32_t send_size, rcv_size;
+};
+
+static long mach_msg2(long* a)
+{
+	uint64_t data = a[0], options = a[1];
+	uint32_t bits = (uint32_t) a[2], send_size = (uint32_t) ((uint64_t) a[2] >> 32);
+	uint32_t remote = (uint32_t) a[3], local = (uint32_t) ((uint64_t) a[3] >> 32);
+	uint32_t voucher = (uint32_t) a[4], id = (uint32_t) ((uint64_t) a[4] >> 32);
+	uint32_t rcv_name = (uint32_t) ((uint64_t) a[5] >> 32);
+	uint32_t rcv_size = (uint32_t) a[6], priority = (uint32_t) ((uint64_t) a[6] >> 32);
+	uint64_t timeout = a[7], rcv_addr = 0;
+	if (options & MACH64_MSG_VECTOR)
+	{
+		// the message and where to receive, apart (its second element, auxiliary data, has no place in the old trap)
+		const struct mach_msg_vector* v = (const struct mach_msg_vector*) data;
+		data = v[0].data;
+		rcv_addr = v[0].rcv_addr;
+		if (v[0].rcv_size)
+			rcv_size = v[0].rcv_size;
+	}
+	if ((options & MACH64_SEND_MSG) && data)
+	{
+		uint32_t* header = (uint32_t*) data;
+		header[0] = bits;
+		header[1] = send_size;
+		header[2] = remote;
+		header[3] = local;
+		header[4] = voucher;
+		header[5] = id;
+	}
+	long args[9] = { (long) data, (long) (uint32_t) options, send_size, rcv_size, rcv_name, (long) timeout, priority, (long) rcv_addr, 0 };
+	return mach(MACH_TRAP_mach_msg_overwrite, args);
+}
+
 static void answer(struct linux_mcontext* mc, long ret)
 {
 	if (ret < 0 && ret >= -4095)
@@ -317,7 +362,7 @@ static void sigsys(int sig, void* info, void* uc)
 		memcpy(args, &mc->x[0], 9 * sizeof(long));
 		if (verbose)
 			LOG("applehost: mach %d (%lx, %lx, %lx, %lx)\n", -nr, args[0], args[1], args[2], args[3]);
-		mc->x[0] = mach(-nr, args);
+		mc->x[0] = -nr == MACH_TRAP_mach_msg2 ? mach_msg2(args) : mach(-nr, args);
 		if (verbose)
 			LOG("applehost: mach %d = %llx\n", -nr, mc->x[0]);
 	}
