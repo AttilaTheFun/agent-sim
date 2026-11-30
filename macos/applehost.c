@@ -281,6 +281,11 @@ static long mach(long nr, long* a)
 #define MACH_TRAP_vm_map 15
 #define MACH_TRAP_task_self 28
 static uint64_t low_cursor = LOW_START;
+// A probe (diagnostic): <root>/private/var/db/applehost-probe names an address of the program (hex) whose instruction, a
+// register move, is replaced by a system call instruction; the trap handler says what the registers point to there,
+// does the move, and goes on.
+static uint64_t probe_address;
+static uint32_t probe_instruction;
 static char watch_pattern[128];
 static uint64_t watch_at[16]; // where the watched string was last found
 static int watch_found;
@@ -1182,6 +1187,31 @@ static void sigsys(int sig, void* info, void* uc)
 	}
 	set_tp(t->native_tp);
 	mirror_tsd(t);
+	if (probe_address && mc->pc - 4 == probe_address)
+	{
+		long mem = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56);
+		for (int r = 0; r <= 28; r++)
+		{
+			char text[81];
+			long n = mem >= 0 ? linux_syscall(mem, (long) text, 80, (long) mc->x[r], 0, 0, 67) : -1;
+			if (n < 8)
+				continue;
+			text[80] = 0;
+			int printable = 0;
+			while (printable < 80 && text[printable] >= 32 && text[printable] < 127)
+				printable++;
+			if (printable >= 4 && text[printable] == 0)
+				LOG("applehost[%d]: probe: x%d -> \"%s\"\n", trace_pid, r, text);
+		}
+		if (mem >= 0)
+			linux_syscall(mem, 0, 0, 0, 0, 0, 57);
+		// the instruction that was there: mov xD, xS
+		mc->x[probe_instruction & 31] = mc->x[(probe_instruction >> 16) & 31];
+		linux_syscall(0, 0, (long) ((char*) uc + UC_SIGMASK), 8, 0, 0, LINUX_NR_rt_sigprocmask);
+		*(unsigned long*) ((char*) uc + UC_SIGMASK) &= ~(1ul << (LINUX_SIGSYS - 1));
+		set_tp(t->apple_tsd);
+		return;
+	}
 	int nr = (int) mc->x[16];
 	if ((uint32_t) nr == PLATFORM_SYSCALL)
 	{
@@ -1894,6 +1924,30 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	{
 		LOG("applehost: %s is not an arm64e program\n", path);
 		return 71;
+	}
+	{
+		char text[32] = { 0 };
+		int fd = verbose ? open("/private/var/db/applehost-probe", O_RDONLY) : -1;
+		if (fd >= 0)
+		{
+			read(fd, text, sizeof(text) - 1);
+			close(fd);
+			const char* p = text;
+			uint64_t address = hex(&p);
+			uint32_t* instruction = (uint32_t*) address;
+			uint64_t page = address & ~0x3fffull;
+			if (address && mprotect((void*) page, 0x4000, PROT_READ | PROT_WRITE) == 0)
+			{
+				if ((*instruction & 0xffe0ffe0) == 0xaa0003e0) // mov xD, xS
+				{
+					probe_instruction = *instruction;
+					*instruction = 0xd4001001; // svc #0x80
+					probe_address = address;
+					LOG("applehost[%d]: probe at 0x%llx\n", getpid(), address);
+				}
+				mprotect((void*) page, 0x4000, PROT_READ | PROT_EXEC);
+			}
+		}
 	}
 	if (!map_image(BAKED "/dyld", MH_DYLINKER, APPLE_DYLD_BASE, &dyld, &entry) && !map_image("/usr/lib/dyld", MH_DYLINKER, APPLE_DYLD_BASE, &dyld, &entry))
 	{
