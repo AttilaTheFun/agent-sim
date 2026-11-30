@@ -2001,7 +2001,8 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	// (slot 0 of a thread's TSD holds its pthread_self)
 	extern void* pthread_self(void);
 	uint64_t self = (uint64_t) pthread_self();
-	for (int i = 0; i < 512; i++)
+	// (not its first field, the structure's signature: the thread's address under a mask that can come out zero)
+	for (int i = 1; i < 512; i++)
 		if (((const uint64_t*) self)[i] == self)
 		{
 			darling_tsd_offset = i * 8;
