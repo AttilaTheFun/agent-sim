@@ -146,6 +146,35 @@ if "thread_adopt" not in s and "__darling_applehost_interface" in s:
     s = s.replace("extern bool darling_apple_userland;\n", "extern bool darling_apple_userland;\nextern void (*__darling_thread_adopt_hook)(void*, int);\n", 1)
     open(p, "w").write(s)
 
+# The red zone. Darwin's arm64 and x86-64 ABIs let a function use the 128 bytes below its stack pointer, and XNU puts
+# a signal's frame below them. Linux puts it right at the stack pointer: a signal whose handler runs on the
+# interrupted stack overwrites whatever a leaf function kept there (seen as strings cut short and stray crashes in
+# Apple's launchd). So every handler the emulation installs starts on the alternate stack, where Linux's frame
+# harms nothing; sigexc_run_app_handler() already moves a handler that did not ask for the alternate stack back to
+# the interrupted one, below the red zone. (Until now only the fault signals did that.)
+p = src + "/linux_premigration/signal/sigexc.c"
+s = open(p).read()
+if "red zone: always the alternate stack" not in s:
+    old = """	if (onstack)
+		sa.sa_flags |= LINUX_SA_ONSTACK;
+	sa.sa_restorer = sig_restorer;"""
+    assert old in s
+    s = s.replace(old, """	if (onstack || SIGEXC_RED_ZONE != 0) // red zone: always the alternate stack
+		sa.sa_flags |= LINUX_SA_ONSTACK;
+	sa.sa_restorer = sig_restorer;""", 1)
+    open(p, "w").write(s)
+p = src + "/xnu_syscall/bsd/impl/signal/sigaction.c"
+s = open(p).read()
+if "red zone: always the alternate stack" not in s:
+    old = "		sa.sa_flags = sigflags_bsd_to_linux(nsa->sa_flags) | LINUX_SA_RESTORER;"
+    n = s.count(old)
+    assert n >= 1
+    s = s.replace(old, """		sa.sa_flags = sigflags_bsd_to_linux(nsa->sa_flags) | LINUX_SA_RESTORER;
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm64__)
+		sa.sa_flags |= LINUX_SA_ONSTACK; // red zone: always the alternate stack
+#endif""")
+    open(p, "w").write(s)
+
 p = src + "/other/mach/lkm.c"
 s = open(p).read()
 if "darling_apple_userland" not in s:
