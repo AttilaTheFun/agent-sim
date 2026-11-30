@@ -675,6 +675,7 @@ fail:
 #define LINUX_NR_getrandom 278
 #define MACH_TRAP_thread_self 27
 static char apple_strings[8][96];
+static uint64_t exec_vectors[16384];
 
 static char* put(char* p, const char* text)
 {
@@ -706,8 +707,8 @@ static bool has_key(const char** apple, const char* key)
 }
 
 // a copy of the stack's vectors below the stack mldr made (its strings stay where they are), with XNU's apple strings
-// added; the new stack pointer
-static uint64_t* exec_stack(uint64_t* sp)
+// added, into exec_vectors; how many words
+static long exec_stack(uint64_t* sp)
 {
 	long argc = (long) sp[1];
 	const char** argv = (const char**) &sp[2];
@@ -752,9 +753,14 @@ static uint64_t* exec_stack(uint64_t* sp)
 		added[n] = apple_strings[n];
 		n++;
 	}
+	// built aside: this code is running on the very stack the vectors go to
 	long words = 2 + (argc + 1) + (envc + 1) + (applec + n + 1);
-	uint64_t* to = (uint64_t*) (((uint64_t) sp - (words + 64) * 8) & ~15ull);
-	uint64_t* p = to;
+	if (words > (long) (sizeof(exec_vectors) / sizeof(exec_vectors[0])))
+	{
+		LOG("applehost: too many arguments and environment variables (%ld words)\n", words);
+		_exit(71);
+	}
+	uint64_t* p = exec_vectors;
 	*p++ = sp[0];
 	*p++ = sp[1];
 	for (long i = 0; i <= argc; i++)
@@ -774,18 +780,30 @@ static uint64_t* exec_stack(uint64_t* sp)
 		*p++ = (uint64_t) added[i];
 	}
 	*p = 0;
-	return to;
+	return words;
 }
 
-__attribute__((noreturn, naked)) static void enter(uint64_t entry, uint64_t sp, uint64_t tsd)
+// copies the vectors to the stack (below the ones mldr made) and jumps to Apple's dyld, as XNU leaves a new process:
+// sp at the program's header, the registers clear. No stack of its own: it writes where its callers' frames are.
+__attribute__((noreturn, naked)) static void enter(uint64_t entry, uint64_t* stack, uint64_t tsd, const uint64_t* vectors, long words)
 {
-	__asm__("msr tpidr_el0, x2\n"
+	__asm__("sub x1, x1, x4, lsl #3\n"
+			"and x1, x1, #~15\n"
+			"mov x5, x1\n"
+			"1: ldr x6, [x3], #8\n"
+			"str x6, [x5], #8\n"
+			"subs x4, x4, #1\n"
+			"b.ne 1b\n"
+			"msr tpidr_el0, x2\n"
 			"mov sp, x1\n"
 			"mov x16, x0\n"
 			"mov x0, #0\n"
 			"mov x1, #0\n"
 			"mov x2, #0\n"
 			"mov x3, #0\n"
+			"mov x4, #0\n"
+			"mov x5, #0\n"
+			"mov x6, #0\n"
 			"mov x29, #0\n"
 			"mov x30, #0\n"
 			"br x16\n");
@@ -848,5 +866,6 @@ void darling_apple_host(const struct mach_header_64* program, const char** argv)
 		report_faults();
 	if (verbose)
 		LOG("applehost: Apple's dyld at 0x%llx, entry 0x%llx\n", APPLE_DYLD_BASE, entry);
-	enter(entry, (uint64_t) exec_stack((uint64_t*) (argv - 2)), t->apple_tsd);
+	long words = exec_stack((uint64_t*) (argv - 2));
+	enter(entry, (uint64_t*) (argv - 2), t->apple_tsd, exec_vectors, words);
 }
