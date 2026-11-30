@@ -143,6 +143,30 @@ s = s.replace(old, """#if __aarch64__
 	lr->stack_top = commpage_address(true);""", 1)
 open(p, "w").write(s)
 PY
+# darling (the launcher): a prefix over another root (DARLING_LOWER_PATH) starts empty. Darling's own skeleton (a real
+# /var, its passwd and group files) would lie over Apple's files: /var is a link to private/var there.
+grep -q "a prefix over another root" "$D/src/startup/darling.c" || python3 - "$D/src/startup/darling.c" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = """		// Inspect the user-controlled tree with the invoking user's credentials.
+		useInvokingIds();
+		enum darling_prefix_state state = darlingClassifyPrefix(prefix);"""
+assert old in s
+s = s.replace(old, """		// a prefix over another root: whatever is there is its writable layer
+		if (getenv("DARLING_LOWER_PATH") != NULL)
+			return 1;
+""" + old, 1)
+old = "	fprintf(stderr, \"Setting up a new Darling prefix at %s\\n\", prefix);"
+assert old in s
+s = s.replace(old, """	if (getenv("DARLING_LOWER_PATH") != NULL)
+	{
+		createDir(prefix);
+		return;
+	}
+""" + old, 1)
+open(p, "w").write(s)
+PY
 # darlingserver's XNU: mach_ports_register takes a port whose receive right is immovable, as today's XNU does
 # (launchd makes its bootstrap port so, then registers it; the older check refused it and launchd aborted)
 sed -i 's/if (IP_VALID(ports\[i\]) \&\& (ports\[i\]->ip_immovable_receive || ports\[i\]->ip_immovable_send)) {/if (IP_VALID(ports[i]) \&\& ports[i]->ip_immovable_send) {/' "$D/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_tt.c"
