@@ -252,3 +252,14 @@ if old in s and "the loopback's destination" not in s:
 	}
 """, 1)
     open(p, "w").write(s)
+
+# getattrlist: the sizes of five volume attributes that are packed (extended mount flags, the file system type's
+# name, its subtype, the owner, the space used) were missing from the count of the fixed part, so with any of them
+# asked for the strings began inside it and later fields wrote over them: a volume's mount point, device and type
+# name came back as garbage (Time Machine's look at "/" then threw in lsd, at every bundle registration).
+p = src + "/../include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c"
+s = open(p).read()
+old = "			8, 32, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 40, 0 };"
+if old in s:
+    s = s.replace(old, "			8, 32, 16, 4, 8, 4, 4, 8, 0, 0, 0, 0, 8, 8, 40, 0 };", 1)
+    open(p, "w").write(s)
