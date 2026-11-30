@@ -1100,8 +1100,10 @@ private:
 		std::vector<uint8_t> answer;
 		bool taken = to->call(vkmtl::kRenderPipelineNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 		if (getenv("IOKITD_TRACE"))
-			fprintf(stderr, "iokitd: GPU render pipeline %u (functions %u and %u, color format %u, %zu attributes) at the host: %s\n", reference, vertex,
-				fragment, pipeline.color[0].pixelFormat, attributes.size(), taken ? "made" : hostError(answer, 8).c_str());
+			fprintf(stderr, "iokitd: GPU render pipeline %u (functions %u and %u, color formats %u %u %u, depth %u, stencil %u, %u samples, %zu attributes) at the host: %s\n",
+				reference, vertex, fragment, pipeline.color[0].pixelFormat, pipeline.color[1].pixelFormat, pipeline.color[2].pixelFormat,
+				(uint32_t) pipeline.depthFormat, (uint32_t) pipeline.stencilFormat, (uint32_t) pipeline.rasterSampleCount, attributes.size(),
+				taken ? "made" : hostError(answer, 8).c_str());
 		if (taken)
 			m_hostPipelines[reference] = true;
 	}
@@ -1221,6 +1223,17 @@ private:
 			if (getenv("IOKITD_TRACE"))
 				fprintf(stderr, "iokitd: GPU pass: color %d is texture %u, load %u, store %u, clear %.3f %.3f %.3f %.3f\n", i, reference, actions & 0xffff,
 					actions >> 16, pass.color[i].clear[0], pass.color[i].clear[1], pass.color[i].clear[2], pass.color[i].clear[3]);
+		}
+		if (getenv("IOKITD_TRACE"))
+		{
+			// (the rest of the descriptor, to read the depth and stencil attachments out of: before the colors, and after)
+			char text[2 * (0x4c + 28) + 8] = "";
+			for (int i = 0; i < 0x4c; i++)
+				snprintf(text + 2 * i, 3, "%02x", descriptor[i]);
+			text[2 * 0x4c] = ' ';
+			for (int i = 0; i < 28; i++)
+				snprintf(text + 2 * 0x4c + 1 + 2 * i, 3, "%02x", descriptor[0x4c + 8 * 0x3c + i]);
+			fprintf(stderr, "iokitd: GPU pass: besides the colors: %s\n", text);
 		}
 		commands.command(vkmtl::kCommandRenderPass, &pass, sizeof(pass));
 	}
