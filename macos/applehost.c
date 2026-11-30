@@ -806,7 +806,38 @@ static long mach_msg2(long* a)
 		if (surface)
 			*scalar = surface;
 	}
+	uint64_t mapped_size = 0;
+	if (request && id == 4811 && send_size >= 100 && verbose)
+		memcpy(&mapped_size, (const uint32_t*) data + 14, 8);
 	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
+	if (request && ret == 0 && id == 4811 && mapped_size && verbose)
+	{
+		// (tracing: memory of an object mapped here, another program's shared with this one as a rule: where,
+		// how much, and how much of it is not zero, by a byte in every 64, of at most the first megabyte)
+		const uint32_t* r = (const uint32_t*) (rcv_addr ? rcv_addr : data);
+		if (r[5] == 4911 && r[8] == 0)
+		{
+			uint64_t address;
+			memcpy(&address, &r[9], 8);
+			uint64_t look = mapped_size < 0x100000 ? mapped_size : 0x100000, set = 0;
+			static char page[4096];
+			for (uint64_t at = 0; at < look; at += 4096)
+			{
+				// (read through the kernel, which answers an error where the pages cannot be read)
+				long got = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */);
+				if (got < 0)
+					break;
+				long n = linux_syscall(got, (long) page, sizeof(page), (long) (address + at), 0, 0, 67 /* pread64 */);
+				linux_syscall(got, 0, 0, 0, 0, 0, 57 /* close */);
+				if (n != (long) sizeof(page))
+					break;
+				for (unsigned k = 0; k < sizeof(page); k += 64)
+					set += page[k] != 0 || page[k + 1] != 0 || page[k + 2] != 0 || page[k + 3] != 0;
+			}
+			LOG("applehost[%d]: an object's memory is mapped at 0x%llx, 0x%llx bytes: %llu of %llu sampled words set\n", trace_pid,
+				(unsigned long long) address, (unsigned long long) mapped_size, (unsigned long long) set, (unsigned long long) (look / 64));
+		}
+	}
 	if (request && ret == 0)
 	{
 		// A routine that darlingserver's XNU does not have (MIG_BAD_ID)
