@@ -270,7 +270,9 @@ static struct low_range
 } low_ranges[1024]; // (for find_in_heap)
 static unsigned low_count;
 
-// A diagnostic: where a string is in the program's heap (the memory low_map gave it), with what surrounds it. Read
+static uint64_t hex(const char** p);
+
+// A diagnostic: where a string is in the program's memory (the memory low_map gave it), with what surrounds it. Read
 // through /proc/self/mem, which answers an error for memory that is gone.
 static void find_in_heap(const char* pattern)
 {
@@ -282,10 +284,27 @@ static void find_in_heap(const char* pattern)
 	bool at_end = length > 1 && pattern[length - 1] == '$'; // "...$": only where the string ends there
 	if (at_end)
 		length--;
-	unsigned count = low_count < sizeof(low_ranges) / sizeof(low_ranges[0]) ? low_count : sizeof(low_ranges) / sizeof(low_ranges[0]);
+	// every mapping of the Apple side that is not the dyld cache, from /proc/self/maps
+	static char maps[512 * 1024];
+	long mfd = linux_syscall(-100, (long) "/proc/self/maps", 0, 0, 0, 0, 56 /* openat */);
+	long total = 0, got;
+	while (mfd >= 0 && total < (long) sizeof(maps) - 1 && (got = linux_syscall(mfd, (long) maps + total, sizeof(maps) - 1 - total, 0, 0, 0, 63 /* read */)) > 0)
+		total += got;
+	if (mfd >= 0)
+		linux_syscall(mfd, 0, 0, 0, 0, 0, 57);
+	maps[total > 0 ? total : 0] = 0;
 	int found = 0;
-	for (unsigned i = 0; i < count && found < 40; i++)
-		for (uint64_t at = low_ranges[i].address; at < low_ranges[i].address + low_ranges[i].size && found < 40; at += 0x10000)
+	for (const char* line = maps; *line && found < 40;)
+	{
+		const char* p = line;
+		uint64_t start = hex(&p);
+		p++;
+		uint64_t end = hex(&p);
+		const char* next = strchr(line, '\n');
+		line = next ? next + 1 : line + strlen(line);
+		if (start >= KERNEL_SIDE || end - start > (1ull << 30) || (start >= cache_base && start < cache_base + cache_size) || p[1] != 'r')
+			continue;
+		for (uint64_t at = start; at < end && found < 40; at += 0x10000)
 		{
 			long n = linux_syscall(fd, (long) chunk, sizeof(chunk), (long) at, 0, 0, 67 /* pread64 */);
 			for (long j = 0; j + (long) length + 24 <= n && j < 0x10000; j++)
@@ -298,17 +317,11 @@ static void find_in_heap(const char* pattern)
 						text[k] = c >= 32 && c < 127 ? c : c == 0 ? '.' : '?';
 					}
 					text[48] = 0;
-					LOG("applehost:   heap 0x%llx: %s\n", at + j, text);
-					if (at_end && j >= 0x128)
-					{
-						// (launchd's packed spawn attributes: the 0x125 bytes before the first string, as words)
-						const uint32_t* w = (const uint32_t*) (chunk + j - 0x125);
-						for (int k = 0; k < 0x128 / 4; k += 6)
-							LOG("applehost:     +0x%x: %x %x %x %x %x %x\n", k * 4, w[k], w[k + 1], w[k + 2], w[k + 3], w[k + 4], w[k + 5]);
-					}
+					LOG("applehost:   memory 0x%llx: %s\n", at + j, text);
 					found++;
 				}
 		}
+	}
 	linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
 }
 
