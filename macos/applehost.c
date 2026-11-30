@@ -1647,7 +1647,10 @@ static void report_fault(int sig, void* uc, bool apple)
 		if (mem >= 0 && linux_syscall(mem, (long) &pointer, 8, (long) at, 0, 0, 67 /* pread64 */) == 8)
 		{
 			LOG("applehost:   [0x%llx] = 0x%llx\n", at, pointer);
-			if (linux_syscall(mem, (long) words, sizeof(words), (long) pointer, 0, 0, 67) == sizeof(words))
+			long got = linux_syscall(mem, (long) words, sizeof(words), (long) pointer, 0, 0, 67);
+			if (got != sizeof(words))
+				LOG("applehost:     (not readable: %ld)\n", got);
+			if (got == sizeof(words))
 			{
 				LOG("applehost:     -> %llx %llx %llx %llx %llx %llx %llx %llx\n", words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]);
 				for (int i = 0; i < 8; i++)
