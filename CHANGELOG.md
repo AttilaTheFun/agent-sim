@@ -65,6 +65,14 @@
   the 128 bytes there (the red zone); Linux puts a signal's frame on them when the handler runs on the interrupted
   stack, which Darling let every signal but the fault ones do. Every handler now starts on the alternate stack
   (patches/darling-arm64, xnu). A program hit by it saw data change under it at random.
+- arm64: `getattrlist` answers a volume's attributes as XNU does. With the file system type's name, its subtype,
+  the owner, the space used or the extended mount flags asked for, a volume's mount point, device and type name came
+  back as garbage, or what followed the space used was read shifted (patches/darling-arm64, xnu). Found with
+  Apple's own Time Machine code, which reads a volume's device name this way.
+- arm64: apps launch again after one has been closed. SpringBoard's main thread could stop for good in a request
+  for a workqueue thread (Darling made the request wait for a free thread; XNU queues it), holding a lock all its
+  workers waited for; `launch` then got no reply. `agent-sim phones up` set it off by launching and closing Settings
+  to see that a phone is ready (patches/darling-arm64, xnu).
 
 ## 0.1.0
 

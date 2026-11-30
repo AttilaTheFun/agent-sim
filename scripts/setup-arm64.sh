@@ -119,10 +119,19 @@ if [ ! -d "$X/.git" ]; then
 	git clone -q https://github.com/x86sim/x86sim.git "$X"
 	git -C "$X" checkout -q "$(base x86sim/x86sim)"
 fi
-# agent-sim's fixes to x86Sim's own scripts for the arm64 boot (patches/x86sim-arm64), each applied once
+# agent-sim's fixes to x86Sim's own scripts for the arm64 boot (patches/x86sim-arm64). Applied afresh each run, onto
+# the files as x86Sim has them: asking each patch whether it is already there ("does it reverse-apply?") says no for
+# one that a later patch on the same file builds on, and a second run of this script then stopped here, after
+# Darling was reinstalled and before the phone was set up again.
 for p in "$HERE/../patches/x86sim-arm64"/*.patch; do
 	[ -e "$p" ] || continue
-	git -C "$X" apply --reverse --check "$p" 2>/dev/null || git -C "$X" apply "$p" || die "$(basename "$p") does not apply to x86Sim"
+	for f in $(git -C "$X" apply --numstat "$p" | awk '{print $3}'); do
+		git -C "$X" ls-files --error-unmatch "$f" > /dev/null 2>&1 && git -C "$X" checkout -q -- "$f"
+	done
+done
+for p in "$HERE/../patches/x86sim-arm64"/*.patch; do
+	[ -e "$p" ] || continue
+	git -C "$X" apply "$p" || die "$(basename "$p") does not apply to x86Sim"
 done
 if [ ! -d "$X/external/metal2vulkan/crates" ]; then
 	git clone -q -b x86sim https://github.com/x86sim/metal2vulkan.git "$WORK/metal2vulkan"
