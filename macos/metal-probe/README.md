@@ -10,3 +10,6 @@ lldb on a real virtual Mac and writes down each IOKit call it makes, with what w
 
 Nothing of Apple's is kept here: the traces stay on the machine they were made on, and what was learnt from them is
 written into the code that answers.
+
+`ops.py` lists the commands of the GPU's command stream (number, size, the Metal call) from a disassembly of the
+plugin: each of its encoders' methods asks for room for one command and writes its arguments there.
