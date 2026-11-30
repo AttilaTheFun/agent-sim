@@ -236,3 +236,19 @@ const struct darling_applehost_interface* __darling_applehost_interface(void)
 """
     open(p, "w").write(s)
 print("kernel patches in place")
+
+# An IPv4 address with neither a broadcast address nor a point-to-point peer (the loopback's): XNU names the address
+# itself as its destination, and configd reads it without looking (a fault in its interface walk at start).
+p = src + "/xnu_syscall/bsd/helper/network/ifinfo.c"
+s = open(p).read()
+old = """		out.ifam.ifam_addrs |= RTA_BRD;
+		p += put_sockaddr(p, af, a.broadcast, 0);
+	}
+"""
+if old in s and "the loopback's destination" not in s:
+    s = s.replace(old, old[:-3] + """	} else if (af == AF_INET) {
+		out.ifam.ifam_addrs |= RTA_BRD; // the loopback's destination: itself
+		p += put_sockaddr(p, af, own, 0);
+	}
+""", 1)
+    open(p, "w").write(s)
