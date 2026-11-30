@@ -389,6 +389,49 @@ static long mach_msg2(long* a)
 			LOG("applehost: mach_msg2: mach_ports_register (0x%x, 0x%x, 0x%x) = %ld, %d\n", ports[0], ports[1], ports[2], r, (int) old[8]);
 		return r;
 	}
+	if ((options & 3) == 3 && !(options & MACH64_MSG_VECTOR) && data && id == 3404)
+	{
+		// mach_ports_lookup: the answer is three port descriptors now; an out-of-line array of ports then
+		uint32_t* message = (uint32_t*) data;
+		uint32_t old[64];
+		memcpy(old, message, send_size < sizeof(old) ? send_size : sizeof(old));
+		long old_args[9] = { (long) old, (long) (uint32_t) options, send_size, sizeof(old), rcv_name, (long) timeout, priority, 0, 0 };
+		long r = mach(MACH_TRAP_mach_msg_overwrite, old_args);
+		if (r != 0)
+			return r;
+		if (!(old[0] & 0x80000000u) || old[6] != 1)
+		{
+			// an error: as it is
+			memcpy(message, old, old[1] < rcv_size ? old[1] : rcv_size);
+			return 0;
+		}
+		uint64_t array;
+		memcpy(&array, &old[7], 8);
+		uint32_t count = old[10], ports[3] = { 0, 0, 0 };
+		for (uint32_t i = 0; i < count && i < 3 && array; i++)
+			ports[i] = ((const uint32_t*) array)[i];
+		if (array && count)
+		{
+			long deallocate[9] = { task_self_name, (long) (array & ~(HOST_PAGE - 1)), (long) HOST_PAGE };
+			mach(MACH_TRAP_vm_deallocate, deallocate);
+		}
+		message[0] = old[0];
+		message[1] = 64;
+		message[2] = old[2];
+		message[3] = old[3];
+		message[4] = old[4];
+		message[5] = old[5];
+		message[6] = 3;
+		for (int i = 0; i < 3; i++)
+		{
+			message[7 + i * 3] = ports[i];
+			message[8 + i * 3] = 0;
+			message[9 + i * 3] = 17u << 16; // a send right, in a port descriptor
+		}
+		if (verbose && !trace_terse)
+			LOG("applehost: mach_msg2: mach_ports_lookup = 0x%x, 0x%x, 0x%x\n", ports[0], ports[1], ports[2]);
+		return 0;
+	}
 	long args[9] = { (long) data, (long) (uint32_t) options, send_size, rcv_size, rcv_name, (long) timeout, priority, (long) rcv_addr, 0 };
 	if (verbose && !trace_terse)
 		LOG("applehost: mach_msg2: options 0x%llx, id %u to 0x%x (reply to 0x%x), %u bytes, receive %u bytes on 0x%x\n", options, id,
