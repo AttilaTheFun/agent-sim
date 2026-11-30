@@ -1196,10 +1196,13 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		// What the root is mounted from: the overlay Darling makes it of ("/dev/overlay", an "overlay" file system),
 		// which no disk of IOKit's is. As on a Mac: an APFS snapshot, /dev/disk3s1s1 (iokitd publishes that disk);
 		// diskarbitrationd then knows the volume, which runningboardd insists on.
-		ret = bsd(nr, args);
 		char* entries = (char*) (nr == 347 ? args[0] : args[1]);
+		long room = nr == 347 ? args[1] : 2168;
+		ret = bsd(nr, args);
 		long count = nr == 347 ? (ret > 0 ? ret : 0) : (ret == 0 ? 1 : 0);
-		for (long i = 0; entries && i < count && (nr != 347 || (i + 1) * 2168 <= args[1]); i++)
+		if (verbose && !trace_terse && entries && count)
+			LOG("applehost:   statfs: \"%s\" on \"%s\" from \"%s\"\n", entries + 72, entries + 88, entries + 1112);
+		for (long i = 0; entries && i < count && (i + 1) * 2168 <= room; i++)
 		{
 			char* fs = entries + i * 2168; // struct statfs64: f_fstypename at 72, f_mntonname at 88, f_mntfromname at 1112
 			if (strncmp(fs + 1112, "/dev/overlay", 13) == 0 || strcmp(fs + 72, "overlay") == 0)
