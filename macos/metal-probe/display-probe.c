@@ -59,6 +59,8 @@ int main(void)
 		call(connection, "GetDigitalOutState", 25, NULL, 0, 1, 0);
 		call(connection, "GetColorRemapMode", 57, NULL, 0, 1, 0);
 		call(connection, "SupportedFrameInfo", 74, &zero, 1, 2, 64);
+		uint64_t mode[2] = { 0, 0x10 };
+		call(connection, "15 (0, 0x10), which WindowServer asks at start", 15, mode, 2, 1, 0);
 		call(connection, "GetGammaTable", 27, NULL, 0, 0, 3084);
 		call(connection, "GetDotPitch", 28, NULL, 0, 1, 0);
 		call(connection, "GetLayerDefaultSurface", 3, &zero, 1, 1, 0);

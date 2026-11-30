@@ -1762,7 +1762,55 @@ void registerAppleServices(ServiceRegistry* registry)
 	gpu->makeClient = [](uint32_t type) -> IOUserClient* { return new ParavirtGPUClient(type); };
 	registry->registerService(gpu);
 	gpu->registerInPlane(kIOServicePlane, "AppleParavirtGPU", IORegistryEntry::root());
+	// (the display's modes, as a virtual Mac's display publishes them: one timing, 1920 by 1200 at 60 Hz, in three
+	// color modes. CoreAnimation's display takes its mode from these; without them its mode is 0 by 0 and
+	// WindowServer composes nothing. An element's data is the same facts packed, as the driver has them.)
+	NSData* (^bytes)(const char*) = ^NSData*(const char* hex) {
+		NSMutableData* data = [NSMutableData data];
+		for (size_t i = 0; hex[i] && hex[i + 1]; i += 2)
+		{
+			char pair[3] = { hex[i], hex[i + 1], 0 };
+			uint8_t byte = (uint8_t) strtoul(pair, nullptr, 16);
+			[data appendBytes:&byte length:1];
+		}
+		return data;
+	};
+	NSDictionary* (^color)(int, int, int, const char*) = ^NSDictionary*(int identifier, int depth, int eotf, const char* data) {
+		return @{ @"Colorimetry": @16, @"Depth": @(depth), @"DynamicRange": @0, @"EOTF": @(eotf), @"ElementData": bytes(data),
+			@"ElementType": @1, @"ID": @(identifier), @"IsVirtual": @NO, @"PixelEncoding": @0, @"Score": @(identifier),
+			@"StandardType": @2, @"SupportsDSC": @NO };
+	};
+	NSDictionary* (^axis)(int, int) = ^NSDictionary*(int active, int rate) {
+		return @{ @"Active": @(active), @"BackPorch": @0, @"FrontPorch": @0, @"PixelRepetition": @0, @"PreciseSyncRate": @(rate),
+			@"SyncPolarity": @0, @"SyncRate": @(rate), @"SyncWidth": @0, @"Total": @0 };
+	};
+	NSDictionary* (^point)(int, int) = ^NSDictionary*(int x, int y) { return @{ @"Gamma": @65536, @"X": @(x), @"Y": @(y) }; };
+	NSDictionary* eightBits = color(100, 8, 0, "0800000000000000000000001000000000000000000000000000000000000000");
 	static AppleService* display = new AppleService("AppleParavirtDisplay", @{
+		@"ColorElements": @[
+			eightBits,
+			color(102, 10, 0, "0a00000000000000000000001000000000000000000000000000000000000000"),
+			color(103, 10, 2, "0a00000000000000000000001000000002000000000000000000000000000000"),
+		],
+		@"TimingElements": @[ @{
+			@"AspectRatio": @13, @"ColorModes": @[ eightBits ], @"DSCRequiredColorElementIDs": @[],
+			@"ElementData": bytes("00000000000000008007000000000000000000000000000000004019000000000000000000000000"
+				"b004000000000000000000000000000000003c000000000000000000000000000d00000000000000"),
+			@"ElementType": @0, @"HorizontalAttributes": axis(1920, 423624704), @"ID": @1000, @"IsInterlaced": @NO,
+			@"IsOverscanned": @NO, @"IsPreferred": @NO, @"IsPromoted": @NO, @"IsSplit": @NO, @"IsVirtual": @NO,
+			@"PreciseAspectRatio": @104857, @"ScanInformation": @0, @"Score": @1000, @"StandardType": @2, @"TimingStandard": @4,
+			@"TimingType": @3, @"UnsafeColorElementIDs": @[], @"ValidPixelEncodings": @8189,
+			@"VerticalAttributes": axis(1200, 3932160),
+		} ],
+		@"DisplayAttributes": @{
+			@"Chromaticity": @{ @"Blue": point(9830, 3932), @"Green": point(19661, 39322), @"Red": point(41943, 21627) },
+			@"ContinuousFrequencySupport": @3, @"DefaultColorSpaceIsSRGB": @NO, @"DefaultWhitePoint": point(20495, 21563),
+			@"MaxHorizontalImageSize": @62, @"MaxVerticalImageSize": @39, @"NativeFormatHorizontalPixels": @1920,
+			@"NativeFormatVerticalPixels": @1200, @"PreciseAspectRatio": @104857,
+			@"ProductAttributes": @{ @"ManufacturerID": @"APP", @"ProductID": @0, @"ProductName": @"Apple Virtual",
+				@"SerialNumber": @305419896, @"WeekOfManufacture": @24, @"YearOfManufacture": @2021 },
+			@"SupportsPQEOTF": @NO, @"SupportsStandby": @YES,
+		},
 		@"IOClass": @"AppleParavirtDisplay",
 		@"IOMFBUUID": @"2A4B2516-7950-4A60-8EA3-FEC89F478A9C",
 		@"DisplayWidth": @1920,
