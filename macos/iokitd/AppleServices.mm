@@ -420,6 +420,10 @@ public:
 
 	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments* arguments) override
 	{
+		// (what a virtual Mac's display does not do, it says: frame information, the surface a layer shows, the
+		// current swap. Taken as done, WindowServer would wait on them.)
+		if (selector == 74 || selector == 91)
+			return kIOReturnUnsupported;
 		IOReturn result = AppleUserClient::externalMethod(selector, arguments);
 		static uint32_t swaps;
 		if (selector == 8 && arguments->scalarOutputCount >= 2)
