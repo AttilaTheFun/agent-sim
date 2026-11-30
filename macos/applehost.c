@@ -1041,6 +1041,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = 0;
 		break;
 	}
+	case 454: // system_override
+		ret = 0; // launchd, as shutdown begins: system-wide I/O throttling and the like set aside; there is none
+		break;
 	case 293: // identitysvc
 		// opendirectoryd registers as the kernel's resolver of identities (users and groups to UUIDs and SIDs, for
 		// file permissions) and its worker waits for a question. No file system here asks one: registering and
