@@ -9,10 +9,21 @@ export DPREFIX=${DPREFIX:-$HOME/.macos-prefix}
 LOG=$(mktemp /tmp/macos-boot.XXXXXX)
 stop() { for p in $(ps -eo pid,args | awk -v d="darlingserver $DPREFIX" 'index($0, d) && !/awk/ {print $1}'); do kill -9 "$p"; done; }
 stop; sleep 1
+# The GPU's host for this boot: x86Sim's mtlvk (Metal on Vulkan; Mesa's lavapipe without a GPU), where iokitd sends
+# what Metal draws (macos/iokitd/MetalHost.h). setup-arm64.sh builds it; without it nothing is drawn.
+MTLVK_BIN=${MTLVK:-$HOME/x86sim/linux/mtlvk/target/release/mtlvk}
+MTLVK_SOCKET=/tmp/macos-mtlvk.sock
+[ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
+rm -f "$MTLVK_SOCKET"
+if [ -x "$MTLVK_BIN" ]; then
+	(setsid "$MTLVK_BIN" "$MTLVK_SOCKET" > /tmp/macos-mtlvk.log 2>&1 < /dev/null & echo $! > /tmp/macos-mtlvk.pid)
+	for i in $(seq 1 50); do [ -S "$MTLVK_SOCKET" ] && break; sleep 0.1; done
+fi
 # (a small environment: process 1 inherits it)
 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" DPREFIX="$DPREFIX" ${APPLEHOST_VERBOSE:+APPLEHOST_VERBOSE=1} DARLING_LOWER_PATH="$ROOT" DSERVER_INIT_LOG="$LOG" DSERVER_INIT="$INIT" setsid timeout "$WAIT" darling shell true > /dev/null 2>&1 < /dev/null &
 sleep "$WAIT"; sleep 1
 stop
+[ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
 if [ -n "$APPLEHOST_VERBOSE" ]; then
 	echo "the trace is $LOG ($(wc -l < "$LOG") lines); what the processes wrote:"
 	grep -o 'write([0-9]*, "[^"]*' "$LOG" | cut -c1-240 | tail -${LINES_SHOWN:-40}

@@ -67,7 +67,8 @@ chmod 755 root/sbin/mount
 # waits for a Bluetooth controller's state before anything else
 touch root/private/var/db/.AppleSetupDone
 # Darling's IOKit server, started by Apple's launchd: a program of Darling's own, with Darling's libraries
-# (IOKITD_STAND_INS: services that are only there, with connections that take any call. The TimeSync driver's three:
+# (IOKITD_MTLVK_SOCKET: where the GPU's commands are executed, the socket of the mtlvk that macos/boot.sh starts.
+# IOKITD_STAND_INS: services that are only there, with connections that take any call. The TimeSync driver's three:
 # clocksyncd waits for them, and WindowServer waits for clocksyncd's answer when it starts.)
 cat > root/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -86,6 +87,8 @@ cat > root/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist <<'PLIST'
 		<string>/Volumes/SystemRoot/usr/local/libexec/darling</string>
 		<key>IOKITD_TRACE</key>
 		<string>1</string>
+		<key>IOKITD_MTLVK_SOCKET</key>
+		<string>/Volumes/SystemRoot/tmp/macos-mtlvk.sock</string>
 		<key>IOKITD_STAND_INS</key>
 		<string>IOTimeSyncDaemonService,IOTimeSyncClockManager,IOTimeSyncgPTPManager</string>
 	</dict>
