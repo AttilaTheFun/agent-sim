@@ -160,6 +160,7 @@ void registerAppleServices(ServiceRegistry* registry)
 		{ "disk3", "AppleAPFSMedia", true, nullptr, "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0003" },
 		{ "disk3s1", "AppleAPFSVolume", false, "System", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0031" },
 		{ "disk3s1s1", "AppleAPFSSnapshot", false, "System", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0311" },
+		{ "disk3s2", "AppleAPFSVolume", false, "Preboot", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0032" },
 		{ "disk3s5", "AppleAPFSVolume", false, "Data", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0035" },
 	};
 	// (above the media, what diskarbitrationd walks up to: the storage device, with what it is and how it is attached,

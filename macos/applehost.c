@@ -1198,7 +1198,21 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		// diskarbitrationd then knows the volume, which runningboardd insists on.
 		char* entries = (char*) (nr == 347 ? args[0] : args[1]);
 		long room = nr == 347 ? args[1] : 2168;
+		// (the Preboot volume, which CarbonCore asks about by name and takes for a volume of its own: with the
+		// root's device ID it stops the program, "volume for device id already exists". A volume here too, in name.)
+		bool preboot = nr == 345 && args[0] && strncmp((const char*) args[0], "/System/Volumes/Preboot", 23) == 0;
 		ret = bsd(nr, args);
+		if (preboot && ret == 0 && entries)
+		{
+			memset(entries + 88, 0, 1024);
+			strcpy(entries + 88, "/System/Volumes/Preboot");
+			memset(entries + 1112, 0, 1024);
+			strcpy(entries + 1112, "/dev/disk3s2");
+			memset(entries + 72, 0, 16);
+			strcpy(entries + 72, "apfs");
+			((int32_t*) (entries + 48))[0] += 1; // f_fsid: the device, another one
+			break;
+		}
 		long count = nr == 347 ? (ret > 0 ? ret : 0) : (ret == 0 ? 1 : 0);
 		if (verbose && !trace_terse && entries && count)
 			LOG("applehost:   statfs: \"%s\" on \"%s\" from \"%s\"\n", entries + 72, entries + 88, entries + 1112);
