@@ -1,0 +1,32 @@
+# macOS userland in a Linux container (work in progress)
+
+Apple's own macOS programs (arm64e, from Apple's restore image), with Apple's dyld and Apple's dyld shared cache,
+running on arm64 Linux: Darling serves them as their kernel. Nothing of Apple's is in this repository; the root is
+made on the machine from Apple's download (`make-root.sh`).
+
+How a process is put together (`applehost.c` has the long version):
+
+- **The kernel side** is an ordinary Darling program, `applehost`, which mldr starts in place of any arm64e program
+  in a root that has a baked cache. With it come Darling's dyld, Darling's libSystem and Darling's XNU emulation, all
+  above 2^46 in the address space.
+- **The Apple side** is the program, Apple's dyld and the dyld cache, unmodified, where a Mac has them. Its system
+  calls (`svc #0x80`) are delivered by a seccomp filter as SIGSYS to applehost, which runs them in the emulation and
+  answers as XNU does.
+- **The cache is baked once** (`dscbake`, 4 s): its pointers fixed up ahead of time, its reads of the thread
+  register redirected, so every process maps the same files.
+
+| File | What |
+|---|---|
+| `dscbake.c` | the dyld cache as files a Linux process maps as they are |
+| `applehost.c`, `build-applehost.sh` | the kernel side of an Apple process |
+| `patch-kernel.py`, `install.sh` | the changes to Darling (mldr, dyld, darlingserver, the emulation) on top of `scripts/setup-arm64.sh`'s checkout, and their build |
+| `make-root.sh` | Apple's system volume and cache into a root directory |
+| `run-init.sh`, `boot.sh` | a container on that root: a script, or Apple's launchd, as its first process |
+
+State (2026-11-30, macOS 27.0.1 26A434): Apple's bash, zsh, perl, awk, ls, ps, sysctl, plutil, sqlite3, curl, ssh,
+sw_vers and the like run, with threads and pipes; twenty process launches take under a second. Apple's launchd starts
+as process 1 and reaches its idle state ("entering ondemand mode"); it starts no daemon yet. No graphics.
+
+Known gaps: a Darling-native program cannot be started from an Apple one (it would inherit the filter); a thread
+Apple's libpthread made runs its system calls on its own stack; time zone links resolve to "too many levels of
+symbolic links"; `xcrun`-style tools need Xcode in the root.
