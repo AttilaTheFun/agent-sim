@@ -306,6 +306,18 @@ public:
 			arguments->structureOutputSize = sizeof(limits);
 			return kIOReturnSuccess;
 		}
+		if (selector >= 0x10000 && selector <= 0x10009)
+		{
+			// The connection's traps (applehost sends one as selector 0x10000 + its index; the answer's first
+			// scalar is what the trap returns): 0 and 1 a surface's use count up and down, 2 and 3 a surface is
+			// locked and unlocked, 4 and 5 it is let go and kept, 8 and 9 values taken off. Nothing is kept of
+			// any here: a surface's memory is the program's to read and write at any time. They must succeed
+			// all the same: IOSurfaceLock fails otherwise, and nothing the processor draws (text, pictures: a
+			// layer's contents made by CoreGraphics) is ever put into a surface.
+			if (arguments->scalarOutputCount >= 1)
+				arguments->scalarOutput[0] = 0;
+			return kIOReturnSuccess;
+		}
 		if (selector == 44)
 			return kIOReturnNotFound;
 		if (selector == 32 && arguments->scalarOutputCount >= 1)
