@@ -997,6 +997,9 @@ private:
 		hostForgetTexture(reference);
 		vkmtl::TextureDescription d = described(packed);
 		d.pixelFormat = hostFormat(d.pixelFormat);
+		// (the uses Metal's public ones are, and a render target's with them: the program draws into textures it
+		// made for uses of the GPU family's own, which the host does not know)
+		d.usage = (d.usage & 0x1f) | 4;
 		vkmtl::Writer made;
 		made.u64(m_hostBase | kHostTexture | reference).put(&d, sizeof(d));
 		std::vector<uint8_t> answer;
@@ -1355,9 +1358,6 @@ private:
 					snprintf(text + 2 * i, 3, "%02x", stream[at + 8 + i]);
 				fprintf(stderr, "iokitd: GPU command 0x%x, %u bytes: %s\n", command, size - 8, text);
 			}
-			// (a command's number is its low half: the high one is set on some large draws)
-			if (command > 0xffff)
-				command &= 0xffff;
 			// Command 0 that is not a draw's 20 bytes is a group: two words, then commands of the usual form, which
 			// are read as they come.
 			if (command == 0 && size - 8 != 20 && size - 8 >= 16)
