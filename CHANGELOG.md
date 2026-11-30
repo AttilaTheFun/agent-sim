@@ -69,6 +69,10 @@
   the owner, the space used or the extended mount flags asked for, a volume's mount point, device and type name came
   back as garbage, or what followed the space used was read shifted (patches/darling-arm64, xnu). Found with
   Apple's own Time Machine code, which reads a volume's device name this way.
+- arm64: apps launch again after one has been closed. SpringBoard's main thread could stop for good in a request
+  for a workqueue thread (Darling made the request wait for a free thread; XNU queues it), holding a lock all its
+  workers waited for; `launch` then got no reply. `agent-sim phones up` set it off by launching and closing Settings
+  to see that a phone is ready (patches/darling-arm64, xnu).
 
 ## 0.1.0
 
