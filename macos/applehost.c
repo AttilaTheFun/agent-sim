@@ -2214,6 +2214,83 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				*reason = 0;
 			ret = 0;
 		}
+		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0xb4 && args[2])
+		{
+			// responsibility_get_pid_responsible_for_pid: which process answers for a process (the application an
+			// XPC service or a tool belongs to; TCC asks). What is asked: the process, where the answer goes, where
+			// its unique ID goes. Here each answers for itself. (The emulation said yes and wrote nothing: process 0.)
+			uint64_t** asked = (uint64_t**) args[2];
+			uint64_t pid = (uint64_t) asked[0];
+			if (asked[1])
+				*asked[1] = pid;
+			if (asked[2])
+				*asked[2] = pid;
+			ret = 0;
+		}
+		else if (args[0] && strcmp((const char*) args[0], "Quarantine") == 0 && args[1] == 0xb6 && args[2])
+		{
+			// ... and the same with who that is (responsibility_get_attribution_for_audittoken): twenty-five words,
+			// the process and its version, then where each thing goes, strings as a length's address (the room
+			// there, then what was written) and the buffer's: the program's path (+0x18, +0x20), its signing
+			// identifier (+0x30, +0x38), its team's (+0x40, +0x48), its entitlements (+0x60, +0x68), its audit
+			// token (+0x80), its process and version (+0x88, +0x90), its unique ID (+0x98), its signature's flags
+			// (+0xa0), where its code starts in its file (+0xa8), whether it is the system's (+0xc0).
+			uint64_t* asked = (uint64_t*) args[2];
+			int pid = (int) asked[0];
+			static char path[1024];
+			static uint8_t directory[0x40000];
+			static char held;
+			while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
+				;
+			const char* identifier = "";
+			path[0] = 0;
+			if (program_of(pid, path, sizeof(path)))
+			{
+				long length = signature_blob(path, 0xfade0c02u, directory, sizeof(directory));
+				if (length >= 52 && (size_t) length <= sizeof(directory))
+				{
+					uint32_t at = big32(directory + 20);
+					if (at && at < (uint32_t) length && memchr(directory + at, 0, length - at))
+						identifier = (const char*) directory + at;
+				}
+			}
+			struct { int length_at, buffer_at; const char* string; } strings[] = { { 0x18, 0x20, path }, { 0x30, 0x38, identifier }, { 0x40, 0x48, "" } };
+			for (unsigned i = 0; i < 3; i++)
+			{
+				uint64_t* length = (uint64_t*) asked[strings[i].length_at / 8];
+				char* buffer = (char*) asked[strings[i].buffer_at / 8];
+				uint64_t need = strings[i].string[0] ? strlen(strings[i].string) + 1 : 0;
+				if (length && buffer && need && *length >= need)
+					memcpy(buffer, strings[i].string, need);
+				if (length)
+					*length = need;
+			}
+			if (asked[0x60 / 8])
+				*(uint64_t*) asked[0x60 / 8] = 0; // (no entitlements said here: csops answers those)
+			if (asked[0x80 / 8])
+			{
+				uint32_t token[8] = { 0xffffffffu, 0, 0, 0, 0, (uint32_t) pid, 0, (uint32_t) asked[1] };
+				memcpy((void*) asked[0x80 / 8], token, sizeof(token));
+			}
+			if (asked[0x88 / 8])
+				*(uint32_t*) asked[0x88 / 8] = (uint32_t) pid;
+			if (asked[0x90 / 8])
+				*(uint32_t*) asked[0x90 / 8] = (uint32_t) asked[1];
+			if (asked[0x98 / 8])
+				*(uint64_t*) asked[0x98 / 8] = (uint64_t) pid;
+			if (asked[0xa0 / 8])
+				*(uint32_t*) asked[0xa0 / 8] = 0x24000001; // (valid, signed, the system's own: as csops says)
+			if (asked[0xa8 / 8])
+				*(uint64_t*) asked[0xa8 / 8] = program_offset(pid);
+			if (asked[0xb0 / 8])
+				*(uint64_t*) asked[0xb0 / 8] = 0;
+			if (asked[0xc0 / 8])
+				*(uint8_t*) asked[0xc0 / 8] = 1;
+			__atomic_clear(&held, __ATOMIC_RELEASE);
+			if (verbose)
+				LOG("applehost[%d]: who answers for process %d: itself, %s (%s)\n", trace_pid, pid, path, identifier);
+			ret = 0;
+		}
 		else if (args[0] && strcmp((const char*) args[0], "AMFI") == 0 && args[1] == 0x5f && args[2])
 		{
 			// amfi_interface_cdhash_in_trustcache: is a program (the hash of its code directory) one of the
