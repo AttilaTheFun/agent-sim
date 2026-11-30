@@ -1553,6 +1553,18 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			}
 		}
 		break;
+	case 92: // fcntl(fd, command, argument)
+	case 406: // fcntl_nocancel
+		// A file's data protection class, as on a volume that has none to offer: every file is of class D (kept
+		// available), and setting a class does nothing. (The emulation refuses both; containermanagerd then
+		// answers every program that asks for a container with an error and stops.)
+		if (args[1] == 63 /* F_GETPROTECTIONCLASS */)
+			ret = 4;
+		else if (args[1] == 64 /* F_SETPROTECTIONCLASS */)
+			ret = 0;
+		else
+			ret = bsd(nr, args);
+		break;
 	case 169: // csops(pid, operation, buffer, size)
 	case 170: // csops_audittoken(pid, operation, buffer, size, token)
 		// A program's entitlements (operation 7, the property list; 16, its DER form): what its code signature
