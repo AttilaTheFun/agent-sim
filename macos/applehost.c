@@ -163,6 +163,7 @@ static bool trace_terse; // a trace asked for by the root: without the system ca
 static uint64_t cache_base, cache_size;
 static char os_build[32]; // the root's ProductBuildVersion
 static bool keep_stderr;
+static bool log_shared;
 
 static inline uint64_t get_tp(void)
 {
@@ -185,6 +186,15 @@ static void log_line(const char* format, ...)
 	va_end(list);
 	if (n > (int) sizeof(line) - 1)
 		n = sizeof(line) - 1;
+	if (log_shared && n > 11 && n < (int) sizeof(line) - 16 && memcmp(line, "applehost: ", 11) == 0)
+	{
+		// in the file that every process of the root writes: whose line it is
+		char named[1200];
+		int m = snprintf(named, sizeof(named), "applehost[%d]: ", trace_pid);
+		memcpy(named + m, line + 11, n - 11);
+		linux_syscall(log_fd, (long) named, m + n - 11, 0, 0, 0, 64 /* write */);
+		return;
+	}
 	if (n > 0)
 		linux_syscall(log_fd, (long) line, n, 0, 0, 0, 64 /* write */);
 }
@@ -1969,7 +1979,7 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	// their descriptors. Their trace goes to a file of the host.)
 	bool by_root = !verbose && access("/private/var/db/applehost-verbose", F_OK) == 0;
 	if (by_root)
-		verbose = trace_terse = true;
+		verbose = trace_terse = log_shared = true;
 	if (by_root)
 	{
 		// the file's first line, if it has one: processes with that in an argument get the full trace
