@@ -83,6 +83,44 @@ s = s.replace(old, """	// inherited by every process of the container
 s = s.replace("#include <", "#include <sys/personality.h>\n#include <", 1)
 open(p, 'w').write(s)
 PY
+# mldr: the commpage's read-only page (macOS 14 and later read the page sizes and other fixed fields from a second
+# page, 32K below the first), and the main thread's stack below it instead of over it
+grep -q "read-only commpage" "$D/src/startup/mldr/commpage.c" || python3 - "$D/src/startup/mldr" <<'PY'
+import sys
+d = sys.argv[1]
+p = d + "/commpage.c"
+s = open(p).read()
+old = """	// The commpage is only written here; guest code only reads it. Darling"""
+assert old in s
+s = s.replace(old, """#if defined(__aarch64__)
+	if (_64bit)
+	{
+		// the read-only commpage: the same fields at the same offsets (the page shifts above all), at 0xFFFFF4000
+		*(uint16_t*)CGET(_COMM_PAGE_START_ADDRESS + 0x026) = 64; // cache line size
+		*(uint8_t*)CGET(_COMM_PAGE_START_ADDRESS + 0x02F) = 1;   // CPU clusters
+		void* ro = mmap((void*)0xFFFFF4000UL, 0x4000, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE, -1, 0);
+		if (ro == (void*)0xFFFFF4000UL)
+		{
+			memcpy(ro, commpage, length < 0x4000 ? length : 0x4000);
+			mprotect(ro, 0x4000, PROT_READ);
+		}
+		else
+			fprintf(stderr, "Cannot mmap the read-only commpage: %s\\n", strerror(errno));
+	}
+#endif
+""" + old, 1)
+open(p, "w").write(s)
+p = d + "/mldr.c"
+s = open(p).read()
+old = """#if __x86_64__ || __aarch64__
+	lr->stack_top = commpage_address(true);"""
+assert old in s
+s = s.replace(old, """#if __aarch64__
+	lr->stack_top = 0xFFFFF4000UL; // below the read-only commpage
+#elif __x86_64__
+	lr->stack_top = commpage_address(true);""", 1)
+open(p, "w").write(s)
+PY
 # mldr: of a universal file's arm64 slices, arm64e before the ones it does not know (macOS 27's files carry a third
 # slice, subtype 12, after arm64e; "the last one" took it)
 grep -q mldr_subtype_rank "$D/src/startup/mldr/fat_slice.c" || python3 - "$D/src/startup/mldr/fat_slice.c" <<'PY'
