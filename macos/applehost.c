@@ -515,6 +515,18 @@ static long bsdthread_register(long* args)
 	return features;
 }
 
+struct kevent_qos
+{
+	uint64_t ident;
+	int16_t filter;
+	uint16_t flags;
+	int32_t qos;
+	uint64_t udata;
+	uint32_t fflags, xflags;
+	int64_t data;
+	uint64_t ext[4];
+};
+
 static void answer(struct linux_mcontext* mc, long ret)
 {
 	if (ret < 0 && ret >= -4095)
@@ -730,6 +742,16 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	default:
 		ret = bsd(nr, args);
 		break;
+	}
+	if (verbose && (nr == 374 || nr == 375))
+	{
+		// kevent_qos / kevent_id: what was registered and what came back (an EV_ERROR's data is its errno)
+		const struct kevent_qos* in = (const struct kevent_qos*) args[1];
+		const struct kevent_qos* out = (const struct kevent_qos*) args[3];
+		for (long i = 0; in && i < args[2] && i < 8; i++)
+			LOG("applehost:   kevent in: ident 0x%llx filter %d flags 0x%x fflags 0x%x data %lld\n", in[i].ident, in[i].filter, in[i].flags, in[i].fflags, in[i].data);
+		for (long i = 0; out && i < ret && i < 8; i++)
+			LOG("applehost:   kevent out: ident 0x%llx filter %d flags 0x%x fflags 0x%x data %lld\n", out[i].ident, out[i].filter, out[i].flags, out[i].fflags, out[i].data);
 	}
 	if (verbose)
 		LOG("applehost: bsd %ld = %ld\n", nr, ret);
