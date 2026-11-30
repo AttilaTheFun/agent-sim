@@ -37,13 +37,20 @@ State (2026-11-30, macOS 27.0.1 26A434, in one Nimbus container lease):
   above 2^46). Darling's `iokitd` runs this way as a LaunchDaemon and is the host's IOKit; `macos/iokitd` adds the
   services Apple's programs look for first (IOHIDSystem with its shared event memory, and stand-ins by name for the
   TimeSync driver). With `IOKITD_TRACE` it says what it is asked: `/tmp/iokitd.err` is the list of what is missing.
-- WindowServer starts and stays up: it opens IOHIDSystem, gets its time-sync manager from clocksyncd, makes its
-  session and looks for displays, of which there are none. loginwindow runs beside it.
+- WindowServer starts, opens IOHIDSystem, gets its time-sync manager from clocksyncd, makes its session and finds
+  the display: `macos/iokitd` publishes a virtual Mac's (`AppleParavirtDisplay`, an IOMobileFramebuffer, 1920 by
+  1200) with IOSurfaceRoot beside it. WindowServer looks up the display's surface, which applehost maps into it,
+  and submits a first swap; iokitd writes each submitted frame to `/tmp/iomfb-frame-<n>.ppm` (black so far). It
+  registers its hot-plug, power and vsync callbacks (notification ports; none is called yet).
+- What stops WindowServer now is Metal. macOS 27's has no software compositor: without an accelerator it waits
+  30 s (`WSSystemCanCompositeWithMetal`) and aborts, which is what `IOKITD_NO_ACCELERATOR` in iokitd's environment
+  shows. With the virtual Mac's accelerator (`AppleParavirtGPU`) published, Metal loads Apple's plugin for it, which
+  asks the host's side of the paravirtual GPU four questions and stops on the empty answers
+  (`compilerTargetInfo.shaderVersionMajor >= 2`). Answering that protocol, onto mtlvk as the simulator's Metal is,
+  is the next piece.
 - The system stays up: a minute in, about 100 processes run and launchd has restarted nothing critical. (Before,
   launchd began a reboot some 25 s in, "critical process crashes: runningboardd": the root has to look like an
   APFS volume on a disk that IOKit and DiskArbitration know, with Preboot a volume of its own.)
-- No graphics yet: no display service (WindowServer looks for DisplayPort transports with an EDID, `IODisplay`,
-  HID services), no GPU.
 - Still failing each boot: Spotlight's `mds` (a fault), `analyticsd` (an assertion), a few daemons that restart
   (KernelEventAgent, xprotectd, containermanagerd_system, lsd), and the log's messages cannot be composed
   (`log show` prints "<compose failure>": logd_helper does not harvest the cache's format strings).
@@ -56,7 +63,7 @@ environment) in `/tmp/applehost-trace.log`. Three more files there are for hunti
 and `applehost-find` (a string to look for when a program aborts). `ipsw dyld a2s <cache> <address>` names an address of the cache.
 A first line in `applehost-verbose` (part of a command line, such as `libexec/opendirectoryd`) gives the processes
 it matches the full trace in that file; every line names its process. `applehost-backtrace` holds a call's number
-(a Mach trap's negative) whose callers to show, or `dump <seconds>` for where every waiting thread is by then.
+(a Mach trap's negative, and how many times) whose callers to show, or `dump <seconds>` for where every waiting thread is by then.
 Results of Mach traps are in hexadecimal. launchd's own log is in the prefix,
 `private/var/log/com.apple.xpc.launchd/launchd.log` (why it restarts or shuts down); `diskarbitrationd -d` writes
 `private/var/log/diskarbitrationd.log`; `/tmp/iokitd.err` is what IOKit was asked and did not have.
