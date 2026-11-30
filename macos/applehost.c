@@ -1323,6 +1323,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	answer(mc, ret);
 }
 
+static void backtrace_of_call(long nr, const struct linux_mcontext* mc);
+
 static void sigsys(int sig, void* info, void* uc)
 {
 	struct linux_mcontext* mc = MCONTEXT(uc);
@@ -1335,6 +1337,8 @@ static void sigsys(int sig, void* info, void* uc)
 	}
 	set_tp(t->native_tp);
 	mirror_tsd(t);
+	if (verbose && !trace_terse)
+		backtrace_of_call((int) mc->x[16], mc);
 	int probe = -1;
 	for (int i = 0; i < 4; i++)
 		if (probe_addresses[i] && mc->pc - 4 == probe_addresses[i])
@@ -1475,6 +1479,42 @@ static void sigsys(int sig, void* info, void* uc)
 
 // A fault in Apple's code, said before Darling's own handling of it (APPLEHOST_VERBOSE): where, and how it got there
 static struct linux_sigaction previous_fault[32];
+
+// who makes a call: <root>/private/var/db/applehost-backtrace holds its number (a Mach trap's negative); the first
+// few times a process with the full trace makes it, the return addresses up its stack are said
+static long backtrace_call;
+static int backtraces_left = -1;
+
+static void backtrace_of_call(long nr, const struct linux_mcontext* mc)
+{
+	if (backtraces_left < 0)
+	{
+		backtraces_left = 0;
+		char text[32] = "";
+		int fd = open("/private/var/db/applehost-backtrace", O_RDONLY);
+		if (fd >= 0)
+		{
+			long n = read(fd, text, sizeof(text) - 1);
+			close(fd);
+			text[n > 0 ? n : 0] = 0;
+			backtrace_call = atol(text);
+			backtraces_left = backtrace_call ? 6 : 0;
+		}
+	}
+	if (!backtraces_left || nr != backtrace_call)
+		return;
+	backtraces_left--;
+	LOG("applehost: call %ld from 0x%llx, lr 0x%llx\n", nr, mc->pc - 4, mc->x[30] & 0x0000ffffffffffffull);
+	uint64_t fp = mc->x[29];
+	for (int i = 0; i < 24 && fp > 0x1000 && !(fp & 7); i++)
+	{
+		const uint64_t* frame = (const uint64_t*) fp;
+		LOG("applehost:   from 0x%llx\n", frame[1] & 0x0000ffffffffffffull);
+		if (frame[0] <= fp)
+			break;
+		fp = frame[0];
+	}
+}
 
 static void report_fault(int sig, void* uc, bool apple)
 {
