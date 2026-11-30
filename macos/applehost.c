@@ -140,6 +140,8 @@ struct thread_entry
 	const void* in_call; // the call it is in (its saved registers), for the dump of waiting threads
 };
 
+static void patch_image_text(const struct mach_header_64* mh, uint64_t slide);
+
 // The emulation reads the calling thread's QoS from "its TSD" (when a workqueue thread parks), which is Apple's
 // libpthread's to keep, in Apple's TSD: copied into the kernel side's at every crossing. (Not pthread_self: Darling's
 // own libpthread, which the emulation locks its mutexes with, reads its thread structure through that slot. What the
@@ -1718,6 +1720,25 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		LOG("applehost:   F_GETPATH(%ld) = \"%s\"\n", args[0], (const char*) args[2]);
 	if (verbose && !trace_terse && nr == 441 && args[0])
 		LOG("applehost:   guarded_open_np \"%s\" (flags 0x%lx)\n", (const char*) args[0], args[3]);
+	if (nr == 197 && (args[2] & 5) == 5 && !(args[2] & 2) && (int) args[4] >= 0 && args[5] == 0 && ret > 0 && args[1] >= 0x1000
+		&& *(const uint32_t*) ret == MH_MAGIC_64)
+	{
+		// An image outside the cache that Apple's dyld maps (a bundle, a framework of an application): its
+		// instructions get the rewrites the cache's got when it was baked, as the program's own did when it was
+		// loaded. (Metal's plugin for the GPU reads its thread's data through the register Linux leaves zero.)
+		const struct mach_header_64* image = (const struct mach_header_64*) ret;
+		const struct load_command* lc = (const struct load_command*) (image + 1);
+		for (uint32_t i = 0; i < image->ncmds && (uint64_t) ((const char*) lc - (const char*) image) + sizeof(struct segment_command_64) <= (uint64_t) args[1]; i++,
+			lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
+		{
+			const struct segment_command_64* seg = (const struct segment_command_64*) lc;
+			if (lc->cmd != LC_SEGMENT_64 || strcmp(seg->segname, "__TEXT") != 0)
+				continue;
+			if (seg->vmsize <= (uint64_t) args[1])
+				patch_image_text(image, (uint64_t) ret - seg->vmaddr);
+			break;
+		}
+	}
 	if (verbose && !trace_terse && (nr == 220 || nr == 228 || nr == 476) && args[nr == 476 ? 2 : 1])
 	{
 		// getattrlist, fgetattrlist, getattrlistat: what was asked (common, volume, directory, file, fork) and how
@@ -2204,6 +2225,34 @@ static void patch_image(const struct mach_header_64* mh, uint64_t slide, bool wr
 			if (!writable_text)
 				mprotect((void*) page, end - page, PROT_READ | PROT_EXEC);
 		}
+	}
+}
+
+// (only the segment of instructions, for an image dyld has just mapped: its other segments are not there yet)
+static void patch_image_text(const struct mach_header_64* mh, uint64_t slide)
+{
+	const struct load_command* lc = (const struct load_command*) (mh + 1);
+	for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
+	{
+		const struct segment_command_64* seg = (const struct segment_command_64*) lc;
+		if (lc->cmd != LC_SEGMENT_64 || strcmp(seg->segname, "__TEXT") != 0)
+			continue;
+		const struct section_64* sect = (const struct section_64*) (seg + 1);
+		for (uint32_t j = 0; j < seg->nsects; j++, sect++)
+		{
+			if (!(sect->flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) || sect->size == 0)
+				continue;
+			uint64_t start = sect->addr + slide;
+			uint64_t page = start & ~0x3fffULL, end = (start + sect->size + 0x3fff) & ~0x3fffULL;
+			if (mprotect((void*) page, end - page, PROT_READ | PROT_WRITE) != 0)
+			{
+				LOG("applehost: cannot make %.16s writable\n", sect->sectname);
+				continue;
+			}
+			patch_words((uint32_t*) start, sect->size / 4);
+			mprotect((void*) page, end - page, PROT_READ | PROT_EXEC);
+		}
+		break;
 	}
 }
 
