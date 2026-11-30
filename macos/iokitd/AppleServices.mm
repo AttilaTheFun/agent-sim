@@ -667,6 +667,19 @@ public:
 					m_buffers[reference] = number;
 				else if (kind == 6 && arguments->structureInputSize >= 0x7c + 39)
 					hostSurfaceTexture(reference, *(const uint32_t*) (asked + 0x38), asked + 0x7c);
+				if (kind == 3)
+				{
+					// (a texture of several planes: SwiftUI's renderer's, of Apple's 10-bit format with alpha in a
+					// second plane. After each plane's layout comes what makes the texture, as for one of the GPU's
+					// own: the operation 0x34 and its size, the reference, the packed description. It is one of the
+					// host's own there, in the format the host keeps such in: hostFormat.)
+					for (size_t at = 0x60; at + 12 + 39 <= arguments->structureInputSize; at += 4)
+						if (*(const uint32_t*) (asked + at) == 0x34 && *(const uint32_t*) (asked + at + 4) == 0x34)
+						{
+							hostPrivateTexture(*(const uint32_t*) (asked + at + 8), asked + at + 12);
+							break;
+						}
+				}
 				if (kind == 2 && arguments->structureInputSize >= 0xb8 + 39)
 				{
 					// (a texture: after the family's 0xb4 bytes, the plugin's reference for it, the number its
@@ -1224,6 +1237,8 @@ private:
 		{
 			const uint8_t* attachment = descriptor + 0x4c + i * 0x3c;
 			uint32_t reference = *(const uint32_t*) attachment, actions = *(const uint32_t*) (attachment + 0x14);
+			if (reference && !m_hostTextures.count(reference) && getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: GPU pass: color %d is texture %u, which is not at the host\n", i, reference);
 			if (reference == 0 || !m_hostTextures.count(reference))
 				continue;
 			pass.color[i].texture = m_hostBase | kHostTexture | reference;
@@ -1470,7 +1485,7 @@ private:
 				commands.command(vkmtl::kRenderDraw, draw, sizeof(draw));
 				count++;
 			}
-			else if (to && inPass && command == 0x1 && size - 8 >= 8)
+			else if (to && inPass && command == 0x1 && size - 8 == 8)
 			{
 				// drawPrimitives, small: the primitive's type, then the first vertex and how many (16 bits each)
 				const uint8_t* a = stream + at + 8;
