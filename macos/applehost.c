@@ -133,20 +133,18 @@ struct thread_entry
 	uint64_t apple_tsd;
 	uint64_t* kernel_tsd; // the kernel side's TSD of the thread (Darling's libraries')
 	uint32_t port;        // its Mach port's name
+	uint64_t wq_self, wq_stack; // a workqueue thread: its pthread_t and stack, as it was first started with
 };
 
-// The emulation reads a few facts about the calling thread from "its TSD", which it takes for Darling's libpthread's:
-// who it is (pthread_self, which the workqueue code hands back to start_wqthread), its Mach port, its QoS. They are
-// Apple's libpthread's to keep, in Apple's TSD: copied into the kernel side's at every crossing.
+// The emulation reads the calling thread's QoS from "its TSD" (when a workqueue thread parks), which is Apple's
+// libpthread's to keep, in Apple's TSD: copied into the kernel side's at every crossing. (Not pthread_self: Darling's
+// own libpthread, which the emulation locks its mutexes with, reads its thread structure through that slot. What the
+// emulation's workqueue code hands back to start_wqthread from it is put right in the thread's entry.)
 static inline void mirror_tsd(const struct thread_entry* t)
 {
 	const uint64_t* apple = (const uint64_t*) t->apple_tsd;
 	if (t->kernel_tsd && apple[0])
-	{
-		t->kernel_tsd[0] = apple[0]; // pthread_self
-		t->kernel_tsd[3] = apple[3]; // mach_thread_self
-		t->kernel_tsd[4] = apple[4]; // the QoS class
-	}
+		t->kernel_tsd[4] = apple[4];
 }
 #define THREADS 4096
 static struct thread_entry threads[THREADS];
@@ -461,6 +459,7 @@ static long mach_msg2(long* a)
 #define SYS_bsdthread_register 366
 #define LINUX_NR_munmap 215
 #define KERNEL_TSD_SIZE 0x8000
+#define WQ_FLAG_THREAD_REUSE 0x00020000
 #define MACH_TRAP_thread_self_ 27
 
 struct registration_data // libpthread's _pthread_registration_data, its first fields
@@ -487,7 +486,7 @@ static uint64_t* kernel_identity(uint64_t self)
 	if (block < 0 && block > -4096)
 		return NULL;
 	uint64_t* tsd = (uint64_t*) (block + darling_tsd_offset);
-	tsd[0] = self;                          // pthread_self: Apple's (mirror_tsd)
+	tsd[0] = block;                         // pthread_self, for Darling's libpthread: this block
 	tsd[1] = block + KERNEL_TSD_SIZE - 64;  // where the kernel side's errno is
 	_thread_set_tsd_base(tsd);
 	long none[9] = { 0 };
@@ -510,10 +509,11 @@ static void thread_adopt_hook(void* thread, int how)
 	if (!t)
 		return;
 	uint64_t tp = get_tp();
-	if (!base && t->native_tp == tp && t->kernel_tsd && t->kernel_tsd[0] == self)
+	if (!base && t->native_tp == tp && t->kernel_tsd)
 		return;
 	t->native_tp = tp;
 	t->apple_tsd = (uint64_t) zero_tsd;
+	t->wq_self = t->wq_stack = 0;
 	t->kernel_tsd = kernel_identity(self);
 }
 
@@ -533,8 +533,6 @@ static struct thread_entry* adopt(uint64_t self, uint64_t apple_tsd)
 		t->native_tp = tp;
 		t->kernel_tsd = kernel_identity(self);
 	}
-	else if (t->kernel_tsd)
-		t->kernel_tsd[0] = self;
 	if (t->kernel_tsd)
 		t->port = (uint32_t) t->kernel_tsd[3];
 	t->apple_tsd = apple_tsd;
@@ -562,6 +560,20 @@ struct jump applehost_adopt_wqthread(uint64_t self, uint64_t* arguments)
 {
 	if (!apple_wqthread_start)
 		return (struct jump) { darling_wqthread_start, 0 };
+	// A thread started again (WQ_FLAG_THREAD_REUSE) is handed what the emulation read back from "the thread's TSD and
+	// structure", which are the kernel side's here: the thread and its stack are the ones it was first started with.
+	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
+	struct thread_entry* known = thread_entry(tid, false);
+	if (known && known->wq_self && (arguments[4] & WQ_FLAG_THREAD_REUSE))
+	{
+		self = arguments[0] = known->wq_self;
+		arguments[2] = known->wq_stack;
+	}
+	else if (known)
+	{
+		known->wq_self = self;
+		known->wq_stack = arguments[2];
+	}
 	struct thread_entry* t = adopt(self, self + apple_tsd_offset);
 	if (verbose && !trace_terse)
 		LOG("applehost: workqueue thread: self 0x%llx, port 0x%llx -> 0x%x, flags 0x%llx\n", self, arguments[1], t->port, arguments[4]);
