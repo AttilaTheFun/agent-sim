@@ -170,6 +170,18 @@ PY
 # darlingserver's XNU: mach_ports_register takes a port whose receive right is immovable, as today's XNU does
 # (launchd makes its bootstrap port so, then registers it; the older check refused it and launchd aborted)
 sed -i 's/if (IP_VALID(ports\[i\]) \&\& (ports\[i\]->ip_immovable_receive || ports\[i\]->ip_immovable_send)) {/if (IP_VALID(ports[i]) \&\& ports[i]->ip_immovable_send) {/' "$D/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_tt.c"
+# ... and so does task_set_special_port (xpcproxy gives a service of a per-user domain its bootstrap port, whose
+# receive right launchd made immovable; refused, xpcproxy stops with: assertion failure: "kr" -> 17)
+python3 - "$D/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_tt.c" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+at = s.index("\ntask_set_special_port(\n")
+old = "	if (IP_VALID(port) && (port->ip_immovable_receive || port->ip_immovable_send)) {"
+if old in s[at:at + 600]:
+    s = s[:at] + s[at:].replace(old, "	if (IP_VALID(port) && port->ip_immovable_send) {", 1)
+    open(p, "w").write(s)
+PY
 # mldr: a program of Apple's macOS (an arm64e slice, in a root with a baked cache) is started as applehost, which
 # serves it. Its DYLD_ variables are hidden from Darling's dyld, which loads applehost from Darling's own tree.
 python3 - "$D/src/startup/mldr/mldr.c" <<'PY'
