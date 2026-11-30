@@ -39,8 +39,14 @@ State (2026-11-30, macOS 27.0.1 26A434, in one Nimbus container lease):
   TimeSync driver). With `IOKITD_TRACE` it says what it is asked: `/tmp/iokitd.err` is the list of what is missing.
 - WindowServer starts and stays up: it opens IOHIDSystem, gets its time-sync manager from clocksyncd, makes its
   session and looks for displays, of which there are none. loginwindow runs beside it.
+- The system stays up: a minute in, about 100 processes run and launchd has restarted nothing critical. (Before,
+  launchd began a reboot some 25 s in, "critical process crashes: runningboardd": the root has to look like an
+  APFS volume on a disk that IOKit and DiskArbitration know, with Preboot a volume of its own.)
 - No graphics yet: no display service (WindowServer looks for DisplayPort transports with an EDID, `IODisplay`,
   HID services), no GPU.
+- Still failing each boot: Spotlight's `mds` (a fault), `analyticsd` (an assertion), a few daemons that restart
+  (KernelEventAgent, xprotectd, containermanagerd_system, lsd), and the log's messages cannot be composed
+  (`log show` prints "<compose failure>": logd_helper does not harvest the cache's format strings).
 
 Seeing what happens: `APPLEHOST_VERBOSE=1` in a process's environment traces it and what it starts (system calls with
 paths, what is written, kevents, sysctl names, faults with a backtrace, abort reasons). A file
@@ -51,7 +57,9 @@ and `applehost-find` (a string to look for when a program aborts). `ipsw dyld a2
 A first line in `applehost-verbose` (part of a command line, such as `libexec/opendirectoryd`) gives the processes
 it matches the full trace in that file; every line names its process. `applehost-backtrace` holds a call's number
 (a Mach trap's negative) whose callers to show, or `dump <seconds>` for where every waiting thread is by then.
-Results of Mach traps are in hexadecimal.
+Results of Mach traps are in hexadecimal. launchd's own log is in the prefix,
+`private/var/log/com.apple.xpc.launchd/launchd.log` (why it restarts or shuts down); `diskarbitrationd -d` writes
+`private/var/log/diskarbitrationd.log`; `/tmp/iokitd.err` is what IOKit was asked and did not have.
 
 Known gaps: a thread
 Apple's libpthread made runs its system calls on its own stack; launchd's log socket fills up (its reader is not
