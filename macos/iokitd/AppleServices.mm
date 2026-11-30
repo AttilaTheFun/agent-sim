@@ -922,7 +922,9 @@ private:
 		vkmtl::TextureDescription d = {};
 		d.textureType = packed[0] & 0xf;
 		d.pixelFormat = *(const uint16_t*) (packed + 1);
-		d.usage = *(const uint32_t*) (packed + 3);
+		// (the uses Metal's public ones are; and every texture one that can be drawn into: the program draws into
+		// textures it made for uses of the GPU family's own, which say so in bits the host does not know)
+		d.usage = (*(const uint32_t*) (packed + 3) & 0x1f) | 4;
 		d.width = *(const uint32_t*) (packed + 7);
 		d.height = *(const uint32_t*) (packed + 0xb);
 		d.depth = *(const uint32_t*) (packed + 0xf);
@@ -997,9 +999,7 @@ private:
 		hostForgetTexture(reference);
 		vkmtl::TextureDescription d = described(packed);
 		d.pixelFormat = hostFormat(d.pixelFormat);
-		// (the uses Metal's public ones are, and a render target's with them: the program draws into textures it
-		// made for uses of the GPU family's own, which the host does not know)
-		d.usage = (d.usage & 0x1f) | 4;
+
 		vkmtl::Writer made;
 		made.u64(m_hostBase | kHostTexture | reference).put(&d, sizeof(d));
 		std::vector<uint8_t> answer;
