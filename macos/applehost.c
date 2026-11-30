@@ -476,6 +476,61 @@ static long mach_msg2(long* a)
 	}
 	if ((options & 3) == 3 && !(options & MACH64_MSG_VECTOR) && data && mach_vm_map_request((uint32_t*) data, id, remote, local, send_size))
 		return 0;
+	// io_connect_map_memory_into_task (IOConnectMapMemory): iokitd is a process, not a kernel, and cannot map into
+	// this one. It lends the memory as a file instead (io_connect_client_memory, Darling's own routine, answers a
+	// fileport), which is mapped here; the answer is put together as the kernel's would be.
+	if ((options & 3) == 3 && !(options & MACH64_MSG_VECTOR) && data && id == 2863 && send_size == 72)
+	{
+		uint32_t* message = (uint32_t*) data;
+		uint32_t memory_type = message[12];
+		uint32_t ask[20] = { 0x1513, 36, remote, local, 0, 3100, 0, 1, memory_type };
+		long ask_args[9] = { (long) ask, 3, 36, sizeof(ask), local, 0, 0, 0, 0 };
+		long r = mach(MACH_TRAP_mach_msg_overwrite, ask_args);
+		uint64_t address = 0, size = 0;
+		long result = 0xe00002c7; // kIOReturnUnsupported
+		if (r != 0)
+			return r;
+		if ((ask[0] & 0x80000000u) && ask[6] == 1)
+		{
+			// the memory, as a fileport, and its size
+			uint32_t port = ask[7];
+			memcpy(&size, &ask[12], 8);
+			long fd_args[9] = { port };
+			long fd = bsd(431 /* fileport_makefd */, fd_args);
+			if (fd >= 0)
+			{
+				long map_args[9] = { 0, (long) size, 3, 1 /* MAP_SHARED */, fd, 0 };
+				long mapped = bsd(197 /* mmap */, map_args);
+				long close_args[9] = { fd };
+				bsd(6 /* close */, close_args);
+				if (mapped > 0 || mapped < -4095)
+				{
+					address = (uint64_t) mapped;
+					result = 0;
+				}
+				else
+					result = 0xe00002bd; // kIOReturnNoMemory
+			}
+			long release[9] = { task_self_name, port };
+			mach(18 /* mach_port_deallocate */, release);
+		}
+		else if (ask[1] >= 36)
+			result = (int) ask[8];
+		if (verbose)
+			LOG("applehost[%d]: IOConnectMapMemory type %u = 0x%lx: 0x%llx + 0x%llx\n", trace_pid, memory_type, result, address, size);
+		message[0] = 0x1200;
+		message[1] = result == 0 ? 52 : 36;
+		message[2] = 0;
+		message[3] = local;
+		message[4] = 0;
+		message[5] = 2963;
+		message[6] = 0;
+		message[7] = 1;
+		message[8] = (uint32_t) result;
+		memcpy(&message[9], &address, 8);
+		memcpy(&message[11], &size, 8);
+		return 0;
+	}
 	// Requests whose form changed since the XNU that darlingserver holds: sent in the form it knows
 	if ((options & 3) == 3 && !(options & MACH64_MSG_VECTOR) && data && id == 3403 && send_size == 64 && ((const uint32_t*) data)[6] == 3)
 	{
