@@ -291,6 +291,7 @@ static int probe_field_count;
 static char watch_pattern[128];
 static uint64_t watch_at[16]; // where the watched string was last found
 static int watch_found;
+static bool watch_direct;     // the addresses are a probe's: read directly
 static long watch_last[4];   // the call before: its number and first arguments
 static long watch_every = 50, watch_closely_from;
 static struct low_range
@@ -870,16 +871,14 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		size_t whole = strlen(watch_pattern) - (watch_pattern[strlen(watch_pattern) - 1] == '$');
 		for (int i = 0; i < watch_found && i < 16; i++)
 		{
-			char now[128];
-			long mem = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56);
-			long n = mem >= 0 ? linux_syscall(mem, (long) now, whole + 1, (long) watch_at[i], 0, 0, 67) : -1;
-			if (mem >= 0)
-				linux_syscall(mem, 0, 0, 0, 0, 0, 57);
-			if (n == (long) whole + 1 && memcmp(now, watch_pattern, whole) != 0 && memcmp(now, watch_pattern, 8) == 0)
+			// (read where it lies: quick, so that the timing stays what it was; a probe gave an address of live memory)
+			const unsigned char* now = (const unsigned char*) watch_at[i];
+			if (now && watch_direct && memcmp(now, watch_pattern, whole) != 0)
 			{
-				now[whole] = 0;
-				LOG("applehost[%d]: watch: 0x%llx now holds \"%s\" (call %ld, bsd %ld next; the call before: bsd %ld (%lx, %lx, %lx))\n", trace_pid,
-					watch_at[i], now, call, nr, watch_last[0], watch_last[1], watch_last[2], watch_last[3]);
+				LOG("applehost[%d]: watch: 0x%llx changed (call %ld, bsd %ld next; the call before: bsd %ld (%lx, %lx, %lx)): %02x %02x %02x %02x %02x %02x %02x %02x | %02x %02x %02x %02x %02x %02x %02x %02x | %02x %02x %02x %02x %02x %02x %02x %02x\n",
+					trace_pid, watch_at[i], call, nr, watch_last[0], watch_last[1], watch_last[2], watch_last[3],
+					now[0], now[1], now[2], now[3], now[4], now[5], now[6], now[7], now[8], now[9], now[10], now[11], now[12], now[13], now[14], now[15],
+					now[16], now[17], now[18], now[19], now[20], now[21], now[22], now[23]);
 				watch_at[i] = 0;
 			}
 		}
@@ -1228,6 +1227,7 @@ static void sigsys(int sig, void* info, void* uc)
 			{
 				watch_at[0] = pointer;
 				watch_found = 1;
+				watch_direct = true;
 			}
 		}
 		if (mem >= 0)
