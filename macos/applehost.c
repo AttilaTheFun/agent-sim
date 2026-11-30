@@ -580,7 +580,10 @@ static long mach_msg2(long* a)
 			bool asserted = id == 3242 && request_flavor == 8;
 			// mach_port_is_connection_for_service (libxpc, of a connection that arrives at a listener: is its port
 			// one made for this service? If not, the connection is dropped): it is, under no filter policy
-			bool connection = id == 3240 && rcv_size >= 44;
+			static int no_3240 = -1;
+			if (no_3240 < 0)
+				no_3240 = access("/private/var/db/applehost-no-3240", F_OK) == 0;
+			bool connection = id == 3240 && rcv_size >= 44 && !no_3240;
 			if (verbose && !(trace_terse && (asserted || connection)))
 				LOG("applehost[%d]: MIG routine %u is not there%s\n", trace_pid, id, asserted || connection ? ": answered as held" : "");
 			if (asserted)
