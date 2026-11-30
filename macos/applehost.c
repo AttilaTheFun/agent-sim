@@ -45,7 +45,7 @@ struct darling_applehost_interface
 	unsigned long mach_count;
 	void** thread_entry;
 	void** wqthread_entry;
-	void* (**signal_enter)(void);
+	void* (**signal_enter)(int, void*, void*);
 	void (**signal_exit)(void*);
 	void* (**app_handler_enter)(void);
 	void (**app_handler_exit)(void*);
@@ -858,14 +858,9 @@ static void sigsys(int sig, void* info, void* uc)
 // A fault in Apple's code, said before Darling's own handling of it (APPLEHOST_VERBOSE): where, and how it got there
 static struct linux_sigaction previous_fault[32];
 
-static void fault(int sig, void* info, void* uc)
+static void report_fault(int sig, void* uc, bool apple)
 {
 	struct linux_mcontext* mc = MCONTEXT(uc);
-	uint64_t tp = get_tp();
-	struct thread_entry* t = thread_entry(linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), false);
-	bool apple = t && tp != t->native_tp;
-	if (apple)
-		set_tp(t->native_tp);
 	LOG("applehost: signal %d at pc 0x%llx (address 0x%llx), lr 0x%llx sp 0x%llx, %s code\n", sig, mc->pc, mc->fault_address,
 		mc->x[30], mc->sp, apple ? "Apple's" : "Darling's");
 	for (int i = 0; i < 30; i += 5)
@@ -892,6 +887,16 @@ static void fault(int sig, void* info, void* uc)
 		if (n >= 8 && text[n] == 0)
 			LOG("applehost:   \"%s\"\n", (const char*) text);
 	}
+}
+
+static void fault(int sig, void* info, void* uc)
+{
+	uint64_t tp = get_tp();
+	struct thread_entry* t = thread_entry(linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), false);
+	bool apple = t && tp != t->native_tp;
+	if (apple)
+		set_tp(t->native_tp);
+	report_fault(sig, uc, apple);
 	// Darling's handler next: the instruction faults again once this one is no longer in the way
 	linux_syscall(sig, (long) &previous_fault[sig], 0, 8, 0, 0, LINUX_NR_rt_sigaction);
 	if (apple)
@@ -910,14 +915,17 @@ static void report_faults(void)
 
 // The thread register around Darling's signal handlers and the program's own (patch-signals.py)
 
-static void* signal_enter(void)
+static void* signal_enter(int sig, void* info, void* uc)
 {
 	uint64_t tp = get_tp();
 	struct thread_entry* t = thread_entry(linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), false);
-	if (!t || tp == t->native_tp)
-		return NULL; // it interrupted the emulation itself
-	set_tp(t->native_tp);
-	return (void*) tp;
+	bool apple = t && tp != t->native_tp;
+	if (apple)
+		set_tp(t->native_tp);
+	// (tracing: a fault, said here too: the program's own handlers, set through the emulation, replaced fault())
+	if (verbose && uc && (sig == 4 || sig == 5 || sig == 7 || sig == 8 || sig == 11))
+		report_fault(sig, uc, apple);
+	return apple ? (void*) tp : NULL; // NULL: it interrupted the emulation itself
 }
 
 static void signal_exit(void* token)

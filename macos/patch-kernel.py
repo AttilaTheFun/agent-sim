@@ -12,7 +12,7 @@ HOOKS = """
 // applehost (dyld): the thread register (TPIDR_EL0) holds the Darwin TSD base while Apple's own code runs and Linux's
 // thread pointer while this emulation does. A signal can arrive in either: a handler of the emulation switches to
 // Linux's on entry (the hook answers what to put back on exit), and to Darwin's around the program's own handler.
-extern void* (*__darling_signal_enter_hook)(void);
+extern void* (*__darling_signal_enter_hook)(int, void*, void*);
 extern void (*__darling_signal_exit_hook)(void*);
 extern void* (*__darling_app_handler_enter_hook)(void);
 extern void (*__darling_app_handler_exit_hook)(void*);
@@ -27,7 +27,7 @@ def wrap(s, definition, name, args, static=False):
     s += """
 %svoid %s(int signum, struct linux_siginfo* info, %s ctxt)
 {
-	void* token = __darling_signal_enter_hook ? __darling_signal_enter_hook() : 0;
+	void* token = __darling_signal_enter_hook ? __darling_signal_enter_hook(signum, info, (void*) ctxt) : 0;
 	%s_inner(signum, info, ctxt);
 	if (__darling_signal_exit_hook)
 		__darling_signal_exit_hook(token);
@@ -71,6 +71,14 @@ if "__darling_signal_enter_hook" not in s:
     s = s.replace(first, HOOKS + first, 1)
     open(p, "w").write(s)
 
+for name in ("/conversion/signal/sigaction.c", "/xnu_syscall/bsd/impl/signal/sigaction.c", "/linux_premigration/signal/sigexc.c", "/xnu_syscall/bsd/bsd_syscall_table.c"):
+    t = open(src + name).read()
+    u = t.replace("(*__darling_signal_enter_hook)(void)", "(*__darling_signal_enter_hook)(int, void*, void*)")
+    u = u.replace("__darling_signal_enter_hook() : 0", "__darling_signal_enter_hook(signum, info, (void*) ctxt) : 0")
+    u = u.replace("void* (**signal_enter)(void);", "void* (**signal_enter)(int, void*, void*);")
+    if u != t:
+        open(src + name, "w").write(u)
+
 p = src + "/other/mach/lkm.c"
 s = open(p).read()
 if "darling_apple_userland" not in s:
@@ -91,7 +99,7 @@ if "__darling_applehost_interface" not in s:
 #include <stdbool.h>
 #include <darling/emulation/xnu_syscall/mach/mach_syscall_table.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
-extern void* (*__darling_signal_enter_hook)(void);
+extern void* (*__darling_signal_enter_hook)(int, void*, void*);
 extern void (*__darling_signal_exit_hook)(void*);
 extern void* (*__darling_app_handler_enter_hook)(void);
 extern void (*__darling_app_handler_exit_hook)(void*);
@@ -105,7 +113,7 @@ struct darling_applehost_interface
 	unsigned long mach_count;
 	void** thread_entry;
 	void** wqthread_entry;
-	void* (**signal_enter)(void);
+	void* (**signal_enter)(int, void*, void*);
 	void (**signal_exit)(void*);
 	void* (**app_handler_enter)(void);
 	void (**app_handler_exit)(void*);
