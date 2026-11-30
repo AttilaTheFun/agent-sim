@@ -538,7 +538,7 @@ static long mach_msg2(long* a)
 	if (verbose && !trace_terse)
 		LOG("applehost: mach_msg2: options 0x%llx, id %u to 0x%x (reply to 0x%x), %u bytes, receive %u bytes on 0x%x\n", options, id,
 			remote, local, send_size, rcv_size, rcv_name);
-	if (verbose && !trace_terse && (options & MACH64_SEND_MSG) && send_size >= 56)
+	if (verbose && !trace_terse && (options & MACH64_SEND_MSG) && send_size >= 44)
 	{
 		const uint32_t* q = (const uint32_t*) data;
 		LOG("applehost: mach_msg2: sent %x %x %x %x %x %x %x %x %x %x %x %x %x %x\n", q[6], q[7], q[8], q[9], q[10], q[11], q[12], q[13],
