@@ -1080,6 +1080,8 @@ static struct own_sysctl
 	char value[64];
 	size_t length;
 } own_sysctls[] = {
+	{ "hw.cpusubtype", { 2 }, 4 }, // arm64e, as Apple silicon says (the emulation says 0, any arm64, and `log` then reads
+	                               // a program's format strings out of the other slice of its file: garbled messages)
 	{ "hw.ephemeral_storage", { 0 }, 4 },
 	{ "hw.mempath", { 0 }, 4 },
 	{ "hw.model", "VirtualMac2,1", 14 }, // (with hw.target below: a virtual Mac. trustd's analytics throw without a model)
