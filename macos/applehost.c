@@ -567,8 +567,8 @@ static long mach_msg2(long* a)
 		text[n] = 0;
 		LOG("applehost: mach_msg2: xpc: %s\n", text);
 	}
-	bool request = (options & 3) == 3 && !(options & MACH64_MSG_VECTOR) && data && send_size >= 44 && id < 0x10000000;
-	uint32_t request_flavor = request ? ((const uint32_t*) data)[9] : 0;
+	bool request = (options & 3) == 3 && data && send_size >= 24 && id < 0x10000000;
+	uint32_t request_flavor = request && send_size >= 40 ? ((const uint32_t*) data)[9] : 0;
 	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
 	if (request && ret == 0)
 	{
@@ -577,11 +577,20 @@ static long mach_msg2(long* a)
 		if (r[1] == 36 && r[8] == (uint32_t) -303)
 		{
 			// mach_port_assert_attributes (a port's guard is as libxpc expects, or the caller dies): it is
-			bool asserted = id >= 3200 && id < 3300 && request_flavor == 8;
-			if (verbose)
-				LOG("applehost[%d]: MIG routine %u is not there%s\n", trace_pid, id, asserted ? ": answered as held" : "");
+			bool asserted = id == 3242 && request_flavor == 8;
+			// mach_port_is_connection_for_service (libxpc, of a connection that arrives at a listener: is its port
+			// one made for this service? If not, the connection is dropped): it is, under no filter policy
+			bool connection = id == 3240 && rcv_size >= 44;
+			if (verbose && !(trace_terse && (asserted || connection)))
+				LOG("applehost[%d]: MIG routine %u is not there%s\n", trace_pid, id, asserted || connection ? ": answered as held" : "");
 			if (asserted)
 				r[8] = 0;
+			if (connection)
+			{
+				r[1] = 44;
+				r[8] = 0;
+				r[9] = r[10] = 0;
+			}
 		}
 	}
 	if ((options & MACH64_MSG_VECTOR) && (options & 2) && ret == 0)
