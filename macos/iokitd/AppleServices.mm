@@ -136,9 +136,16 @@ void registerAppleServices(ServiceRegistry* registry)
 	registry->registerService(hidSystem);
 	hidSystem->registerInPlane(kIOServicePlane, "IOHIDSystem", IORegistryEntry::root());
 
-	// clocksyncd's kernel side (the TimeSync driver). WindowServer asks clocksyncd for the time-sync manager when it
-	// starts and waits for the answer, which clocksyncd gives only once it has this service.
-	static AppleService* timeSync = new AppleService("IOTimeSyncDaemonService", @{ @"IOClass": @"IOTimeSyncDaemonService" });
-	registry->registerService(timeSync);
-	timeSync->registerInPlane(kIOServicePlane, "IOTimeSyncDaemonService", IORegistryEntry::root());
+	// Stand-ins by name (IOKITD_STAND_INS, separated by commas): services that only have to be there, each with a
+	// connection that takes every call. The list is the LaunchDaemon's (macos/make-root.sh), with the reason for each.
+	const char* names = getenv("IOKITD_STAND_INS");
+	NSArray* list = names ? [[NSString stringWithUTF8String: names] componentsSeparatedByString: @","] : @[];
+	for (NSString* name in list)
+	{
+		if ([name length] == 0)
+			continue;
+		AppleService* service = new AppleService([name UTF8String], @{ @"IOClass": name });
+		registry->registerService(service);
+		service->registerInPlane(kIOServicePlane, [name UTF8String], IORegistryEntry::root());
+	}
 }

@@ -62,6 +62,8 @@ printf '%s\n' '#!/bin/sh' "# In a container the boot volumes are already there: 
 chmod 755 root/sbin/mount
 
 # Darling's IOKit server, started by Apple's launchd: a program of Darling's own, with Darling's libraries
+# (IOKITD_STAND_INS: services that are only there, with connections that take any call. The TimeSync driver's two:
+# clocksyncd waits for them, and WindowServer waits for clocksyncd's answer when it starts.)
 cat > root/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -79,6 +81,8 @@ cat > root/System/Library/LaunchDaemons/dev.agent-sim.iokitd.plist <<'PLIST'
 		<string>/Volumes/SystemRoot/usr/local/libexec/darling</string>
 		<key>IOKITD_TRACE</key>
 		<string>1</string>
+		<key>IOKITD_STAND_INS</key>
+		<string>IOTimeSyncDaemonService,IOTimeSyncClockManager</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>
