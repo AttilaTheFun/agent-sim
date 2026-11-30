@@ -299,6 +299,13 @@ static void find_in_heap(const char* pattern)
 					}
 					text[48] = 0;
 					LOG("applehost:   heap 0x%llx: %s\n", at + j, text);
+					if (at_end && j >= 0x128)
+					{
+						// (launchd's packed spawn attributes: the 0x125 bytes before the first string, as words)
+						const uint32_t* w = (const uint32_t*) (chunk + j - 0x125);
+						for (int k = 0; k < 0x128 / 4; k += 6)
+							LOG("applehost:     +0x%x: %x %x %x %x %x %x\n", k * 4, w[k], w[k + 1], w[k + 2], w[k + 3], w[k + 4], w[k + 5]);
+					}
 					found++;
 				}
 		}
