@@ -562,6 +562,44 @@ static void report_faults(void)
 	}
 }
 
+// The thread register around Darling's signal handlers and the program's own (patch-signals.py)
+extern void* (*__darling_signal_enter_hook)(void);
+extern void (*__darling_signal_exit_hook)(void*);
+extern void* (*__darling_app_handler_enter_hook)(void);
+extern void (*__darling_app_handler_exit_hook)(void*);
+
+static void* signal_enter(void)
+{
+	uint64_t tp = get_tp();
+	struct thread_entry* t = thread_entry(linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), false);
+	if (!t || tp == t->native_tp)
+		return NULL; // it interrupted the emulation itself
+	set_tp(t->native_tp);
+	return (void*) tp;
+}
+
+static void signal_exit(void* token)
+{
+	if (token)
+		set_tp((uint64_t) token);
+}
+
+static void* app_handler_enter(void)
+{
+	uint64_t tp = get_tp();
+	struct thread_entry* t = thread_entry(linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), false);
+	if (!t || tp != t->native_tp)
+		return NULL;
+	set_tp(t->apple_tsd);
+	return (void*) tp;
+}
+
+static void app_handler_exit(void* token)
+{
+	if (token)
+		set_tp((uint64_t) token);
+}
+
 static bool trap_system_calls(void)
 {
 	// SA_NODEFER: the handler runs with the thread's own mask (an exec from inside it must not leave SIGSYS blocked
@@ -1022,6 +1060,10 @@ void darling_apple_host(const struct mach_header_64* program, const char** argv)
 	struct thread_entry* t = thread_entry(tid, true);
 	t->native_tp = get_tp();
 	t->apple_tsd = (uint64_t) zero_tsd;
+	__darling_signal_enter_hook = signal_enter;
+	__darling_signal_exit_hook = signal_exit;
+	__darling_app_handler_enter_hook = app_handler_enter;
+	__darling_app_handler_exit_hook = app_handler_exit;
 	if (!trap_system_calls())
 		_exit(71);
 	if (verbose)

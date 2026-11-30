@@ -83,6 +83,8 @@ s = s.replace(old, """	// inherited by every process of the container
 s = s.replace("#include <", "#include <sys/personality.h>\n#include <", 1)
 open(p, 'w').write(s)
 PY
+# the emulation's signal handlers and applehost's thread register
+python3 "$HERE/patch-signals.py" "$EMU/src"
 # mldr: the commpage's read-only page (macOS 14 and later read the page sizes and other fixed fields from a second
 # page, 32K below the first), and the main thread's stack below it instead of over it
 grep -q "read-only commpage" "$D/src/startup/mldr/commpage.c" || python3 - "$D/src/startup/mldr" <<'PY'
