@@ -1178,6 +1178,8 @@ private:
 		made.u64(m_hostBase | kHostSampler | reference).put(&sampler, sizeof(sampler));
 		std::vector<uint8_t> answer;
 		bool taken = to->call(vkmtl::kSamplerNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+		if (taken)
+			m_hostSamplers[reference] = true;
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU sampler %u (0x%llx) at the host: %s\n", reference, (unsigned long long) packed, taken ? "made" : "refused");
 	}
@@ -1468,6 +1470,10 @@ private:
 				for (uint32_t i = 0; i < many && 8 + 4 * (i + 1) <= size - 8; i++)
 				{
 					uint32_t reference = *(const uint32_t*) (a + 8 + 4 * i);
+					// (a sampler that was never described, as the one the plugin has from the start: a plain one,
+					// linear, clamped to the edge, with normalized coordinates)
+					if (reference && !m_hostSamplers.count(reference))
+						hostSampler(reference, 0x80000000ull | 1 | (1 << 2), 0, 1000);
 					struct { uint64_t sampler; uint32_t stage, index, hasLod; float lodMin, lodMax; uint32_t pad; } bind =
 						{ reference ? m_hostBase | kHostSampler | reference : 0, command == 0x70, first + i, 0, 0, 0, 0 };
 					commands.command(vkmtl::kRenderSampler, &bind, sizeof(bind));
@@ -1690,6 +1696,7 @@ private:
 	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
 	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes; };
 	std::map<uint32_t, Upload> m_hostUploads;
+	std::map<uint32_t, bool> m_hostSamplers;
 	uint64_t m_lastBuffer[2][32] = {}; // (the buffer last bound to each vertex and fragment slot, as the host's)
 	uint32_t m_commandQueues = 0, m_notificationQueues = 0, m_resources = 0, m_sharedMemories = 0;
 	uint64_t m_resourceCursor = 0x114000;
