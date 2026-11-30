@@ -1569,6 +1569,7 @@ static void sigsys(int sig, void* info, void* uc)
 	{
 		uint32_t probe_instruction = probe_instructions[probe];
 		LOG("applehost[%d]: probe at 0x%llx:\n", trace_pid, probe_addresses[probe]);
+		LOG("applehost:   x0 %llx %llx %llx %llx %llx %llx %llx %llx\n", mc->x[0], mc->x[1], mc->x[2], mc->x[3], mc->x[4], mc->x[5], mc->x[6], mc->x[7]);
 		long mem = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56);
 		for (int r = 0; r <= 28; r++)
 		{
