@@ -156,12 +156,17 @@ void registerAppleServices(ServiceRegistry* registry)
 	// sealed snapshot of it that is mounted as / (disk3s1s1) and the data volume (disk3s5). applehost names
 	// /dev/disk3s1s1 as what the root is mounted from; diskarbitrationd describes disks from these, and
 	// runningboardd (which launchd restarts the system for) stops when its volume has no description.
-	struct { const char* name; const char* cls; bool whole; const char* role; const char* uuid; } media[] = {
-		{ "disk3", "AppleAPFSMedia", true, nullptr, "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0003" },
-		{ "disk3s1", "AppleAPFSVolume", false, "System", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0031" },
-		{ "disk3s1s1", "AppleAPFSSnapshot", false, "System", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0311" },
-		{ "disk3s2", "AppleAPFSVolume", false, "Preboot", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0032" },
-		{ "disk3s5", "AppleAPFSVolume", false, "Data", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0035" },
+	// As on a Mac: the physical disk (disk0) with its partition map, the APFS partition (disk0s2), the container
+	// that APFS synthesizes from it (disk3) and its volumes. Each level hangs off the one before, with the scheme
+	// objects between that a Mac has; Time Machine's look at a volume walks this chain up to the physical disk.
+	struct { const char* name; const char* cls; bool whole; const char* content; const char* role; const char* uuid; const char* scheme; int up; } media[] = {
+		{ "disk0", "IOMedia", true, "GUID_partition_scheme", nullptr, "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0000", "IOGUIDPartitionScheme", 0 },
+		{ "disk0s2", "IOMedia", false, "7C3457EF-0000-11AA-AA11-00306543ECAC", nullptr, "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0002", "AppleAPFSContainerScheme", 0 },
+		{ "disk3", "AppleAPFSMedia", true, "EF57347C-0000-11AA-AA11-00306543ECAC", nullptr, "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0003", "AppleAPFSContainer", 0 },
+		{ "disk3s1", "AppleAPFSVolume", false, "41504653-0000-11AA-AA11-00306543ECAC", "System", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0031", nullptr, 0 },
+		{ "disk3s1s1", "AppleAPFSSnapshot", false, "41504653-0000-11AA-AA11-00306543ECAC", "System", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0311", nullptr, 1 },
+		{ "disk3s2", "AppleAPFSVolume", false, "41504653-0000-11AA-AA11-00306543ECAC", "Preboot", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0032", nullptr, 0 },
+		{ "disk3s5", "AppleAPFSVolume", false, "41504653-0000-11AA-AA11-00306543ECAC", "Data", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0035", nullptr, 0 },
 	};
 	// (above the media, what diskarbitrationd walks up to: the storage device, with what it is and how it is attached,
 	// and its driver)
@@ -177,19 +182,21 @@ void registerAppleServices(ServiceRegistry* registry)
 	static AppleService* storageDriver = new AppleService("IOBlockStorageDriver", @{ @"IOClass": @"IOBlockStorageDriver" });
 	registry->registerService(storageDriver);
 	storageDriver->registerInPlane(kIOServicePlane, "IOBlockStorageDriver", storageDevice);
-	IORegistryEntry* parent = storageDriver;
+	IORegistryEntry* parent = storageDriver; // where the next level's medium hangs
+	IORegistryEntry* level = storageDriver;  // where the next medium hangs
 	int minor = 0;
 	for (auto& m : media)
 	{
+		NSString* content = [NSString stringWithUTF8String: m.content];
 		NSMutableDictionary* properties = [NSMutableDictionary dictionaryWithDictionary: @{
 			@"BSD Name": [NSString stringWithUTF8String: m.name],
-			@"BSD Unit": @3,
+			@"BSD Unit": m.name[4] == '0' ? @0 : @3,
 			@"BSD Major": @1,
 			@"BSD Minor": @(minor++),
 			@"Whole": m.whole ? @YES : @NO,
-			@"Leaf": m.whole ? @NO : @YES,
-			@"Content": m.whole ? @"EF57347C-0000-11AA-AA11-00306543ECAC" : @"41504653-0000-11AA-AA11-00306543ECAC",
-			@"Content Hint": m.whole ? @"EF57347C-0000-11AA-AA11-00306543ECAC" : @"41504653-0000-11AA-AA11-00306543ECAC",
+			@"Leaf": m.scheme ? @NO : @YES,
+			@"Content": content,
+			@"Content Hint": m.whole ? @"" : content,
 			@"UUID": [NSString stringWithUTF8String: m.uuid],
 			@"Size": @(494384795648ll),
 			@"Preferred Block Size": @4096,
@@ -208,11 +215,22 @@ void registerAppleServices(ServiceRegistry* registry)
 		if (m.role)
 			properties[@"Role"] = @[ [NSString stringWithUTF8String: m.role] ];
 		AppleService* service = new AppleService(m.cls, properties);
-		service->superclass = "IOMedia";
+		if (strcmp(m.cls, "IOMedia") != 0)
+			service->superclass = "IOMedia";
 		registry->registerService(service);
-		service->registerInPlane(kIOServicePlane, m.name, parent);
-		if (m.whole)
-			parent = service;
+		service->registerInPlane(kIOServicePlane, m.name, level);
+		if (m.scheme)
+		{
+			// what the medium holds (a partition map, a container): the next level hangs off it
+			AppleService* scheme = new AppleService(m.scheme, @{ @"IOClass": [NSString stringWithUTF8String: m.scheme] });
+			registry->registerService(scheme);
+			scheme->registerInPlane(kIOServicePlane, m.scheme, service);
+			parent = level = scheme;
+		}
+		else if (strcmp(m.name, "disk3s1") == 0)
+			level = service; // its snapshot is below it
+		else if (m.up)
+			level = parent;  // back beside the volume
 	}
 
 	// Stand-ins by name (IOKITD_STAND_INS, separated by commas): services that only have to be there, each with a
