@@ -1113,8 +1113,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		if (args[1] == 2 && args[0] && ((const int*) args[0])[0] == 0 && ((const int*) args[0])[1] == 3 && args[4])
 		{
 			// a name's numbers: the emulation's, or (a name it does not have) one of ours
-			ret = bsd(nr, args);
-			int index = ret == -2 /* ENOENT */ ? own_sysctl_index((const char*) args[4], (size_t) args[5]) : -1;
+			// (ours first: kern.hv_vmm_present is one the emulation has too, as 0)
+			int index = own_sysctl_index((const char*) args[4], (size_t) args[5]);
+			if (index < 0)
+				ret = bsd(nr, args);
 			if (index >= 0 && args[2] && args[3] && *(size_t*) args[3] >= 2 * sizeof(int))
 			{
 				((int*) args[2])[0] = SYSCTL_OWN;
@@ -1966,6 +1968,24 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	bool by_root = !verbose && access("/private/var/db/applehost-verbose", F_OK) == 0;
 	if (by_root)
 		verbose = trace_terse = true;
+	if (by_root)
+	{
+		// the file's first line, if it has one: processes with that in an argument get the full trace
+		char pattern[128] = "";
+		int fd = open("/private/var/db/applehost-verbose", O_RDONLY);
+		if (fd >= 0)
+		{
+			long n = read(fd, pattern, sizeof(pattern) - 1);
+			close(fd);
+			pattern[n > 0 ? n : 0] = 0;
+			char* end = strchr(pattern, '\n');
+			if (end)
+				*end = 0;
+		}
+		for (int i = 0; pattern[0] && i < argc; i++)
+			if (strstr(argv[i], pattern))
+				trace_terse = false;
+	}
 	if (verbose)
 	{
 		// descriptor 200, kept across exec: the log of the process that started this one, if it had one
