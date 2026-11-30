@@ -135,4 +135,10 @@ void registerAppleServices(ServiceRegistry* registry)
 	hidSystem->initMemory = initEventGlobals;
 	registry->registerService(hidSystem);
 	hidSystem->registerInPlane(kIOServicePlane, "IOHIDSystem", IORegistryEntry::root());
+
+	// clocksyncd's kernel side (the TimeSync driver). WindowServer asks clocksyncd for the time-sync manager when it
+	// starts and waits for the answer, which clocksyncd gives only once it has this service.
+	static AppleService* timeSync = new AppleService("IOTimeSyncDaemonService", @{ @"IOClass": @"IOTimeSyncDaemonService" });
+	registry->registerService(timeSync);
+	timeSync->registerInPlane(kIOServicePlane, "IOTimeSyncDaemonService", IORegistryEntry::root());
 }
