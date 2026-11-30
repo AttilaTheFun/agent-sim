@@ -1555,7 +1555,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			long length = 0;
 			while (__atomic_test_and_set(&taken, __ATOMIC_ACQUIRE))
 				;
-			if (program_of(args[0] ? (int) args[0] : (int) getpid(), path, sizeof(path)))
+			const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
+			if (program_of(args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid(), path, sizeof(path)))
 				length = signature_blob(path, args[1] == 7 ? 0xfade7171u : 0xfade7172u, blob, sizeof(blob));
 			if (verbose)
 				LOG("applehost[%d]: csops %ld of process %ld (%s): %ld bytes of entitlements\n", trace_pid, args[1], args[0], path, length);
@@ -1579,6 +1580,59 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				break;
 			}
 			__atomic_clear(&taken, __ATOMIC_RELEASE);
+		}
+		if (args[1] == 11 || args[1] == 14)
+		{
+			// (operation 11, the signing identifier, and 14, the team's: strings of the signature's code directory,
+			// answered after an 8-byte header that holds the whole length; containermanagerd knows its callers by
+			// the first)
+			static uint8_t directory[0x40000];
+			static char held;
+			char path[1024] = "";
+			const uint32_t* token = nr == 170 ? (const uint32_t*) args[4] : NULL;
+			int pid = args[0] ? (int) args[0] : token && token[5] ? (int) token[5] : (int) getpid();
+			long length = 0;
+			const char* string = NULL;
+			while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
+				;
+			if (program_of(pid, path, sizeof(path)))
+				length = signature_blob(path, 0xfade0c02u, directory, sizeof(directory));
+			if (length >= 52 && (size_t) length <= sizeof(directory))
+			{
+				uint32_t version = big32(directory + 8);
+				uint32_t at = args[1] == 11 ? big32(directory + 20) : version >= 0x20200 ? big32(directory + 48) : 0;
+				if (at && at < (uint32_t) length && memchr(directory + at, 0, length - at))
+					string = (const char*) directory + at;
+			}
+			if (verbose)
+				LOG("applehost[%d]: csops %ld of process %ld (token's %u; %s): %s\n", trace_pid, args[1], args[0], token ? token[5] : 0, path,
+					string ? string : "none");
+			if (string && args[2])
+			{
+				uint32_t whole = (uint32_t) strlen(string) + 1 + 8;
+				uint8_t header[8] = { 0, 0, 0, 0, (uint8_t) (whole >> 24), (uint8_t) (whole >> 16), (uint8_t) (whole >> 8), (uint8_t) whole };
+				if ((uint64_t) args[3] < 8)
+					ret = -34; // ERANGE
+				else
+				{
+					memcpy((void*) args[2], header, 8);
+					if ((uint64_t) args[3] < whole)
+						ret = -34;
+					else
+					{
+						memcpy((char*) args[2] + 8, string, whole - 8);
+						ret = 0;
+					}
+				}
+				__atomic_clear(&held, __ATOMIC_RELEASE);
+				break;
+			}
+			__atomic_clear(&held, __ATOMIC_RELEASE);
+			if (path[0] && !string)
+			{
+				ret = -2; // ENOENT: no such string in its signature (or no signature)
+				break;
+			}
 		}
 		ret = bsd(nr, args);
 		break;
