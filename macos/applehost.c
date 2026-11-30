@@ -151,6 +151,7 @@ static struct thread_entry* thread_entry(long tid, bool make)
 #define SYS_shared_region_check_np 294
 #define SYS_proc_info 336
 #define SYS___mac_syscall 381
+#define SYS_objc_bp_assist_cfg_np 535
 #define SYS_map_with_linking_np 550
 #define PROC_INFO_CALL_SET_DYLD_IMAGES 15
 #define AMFI_CHECK_DYLD_POLICY_SELF 0x5a
@@ -178,6 +179,78 @@ static long mach(long nr, long* a)
 		return 0x10000003; // MACH_SEND_INVALID_DEST, what an unknown trap answers
 	}
 	return ((call9) __mach_syscall_table[nr])(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+}
+
+// Where XNU puts a process's memory: low, from the bottom of its address space up. Apple's malloc (xzone) counts on
+// it: its table of segments covers the first few hundred GB only. Linux places a mapping without an address near
+// 2^46 (bottom-up layout) or 2^48, so the allocations malloc makes (the vm_allocate and vm_map traps, and
+// mach_vm_map's MIG routine for anonymous memory) are placed here instead: next fit, from 128 GB to 448 GB.
+#define LINUX_NR_mmap 222
+#define LINUX_MAP_PRIVATE_ANON_NOREPLACE (0x02 | 0x20 | 0x100000)
+#define LOW_START 0x2000000000ull
+#define LOW_END 0x7000000000ull
+#define VM_FLAGS_ANYWHERE 1
+#define KERN_SUCCESS 0
+#define KERN_NO_SPACE 3
+#define MACH_TRAP_vm_allocate 10
+#define MACH_TRAP_vm_map 15
+#define MACH_TRAP_task_self 28
+static uint64_t low_cursor = LOW_START;
+
+static long low_map(uint64_t* address, uint64_t size, uint64_t mask, int prot)
+{
+	size = (size + HOST_PAGE - 1) & ~(HOST_PAGE - 1);
+	mask |= HOST_PAGE - 1;
+	if (size == 0 || size > LOW_END - LOW_START)
+		return KERN_NO_SPACE;
+	for (int tries = 0; tries < 100000; tries++)
+	{
+		uint64_t cursor = __atomic_load_n(&low_cursor, __ATOMIC_RELAXED);
+		uint64_t candidate = (cursor + mask) & ~mask;
+		if (candidate + size > LOW_END)
+			candidate = (LOW_START + mask) & ~mask;
+		if (!__atomic_compare_exchange_n(&low_cursor, &cursor, candidate + size, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+			continue;
+		long r = linux_syscall((long) candidate, (long) size, prot & 7, LINUX_MAP_PRIVATE_ANON_NOREPLACE, -1, 0, LINUX_NR_mmap);
+		if (r == (long) candidate)
+		{
+			*address = candidate;
+			return KERN_SUCCESS;
+		}
+		if (r > 0 || r < -4095)
+			linux_syscall(r, (long) size, 0, 0, 0, 0, 215); // munmap: a kernel that took the address as a hint
+		// taken: on from there
+	}
+	return KERN_NO_SPACE;
+}
+
+// mach_vm_map's MIG routine (4811) for anonymous memory in this task, answered here; false: not that, send it on
+static uint32_t task_self_name;
+
+static bool mach_vm_map_request(uint32_t* message, uint32_t id, uint32_t remote, uint32_t local, uint32_t send_size)
+{
+	if (id != 4811 || send_size != 100 || !task_self_name || remote != task_self_name || message[7] != 0)
+		return false;
+	uint64_t size, mask;
+	memcpy(&size, &message[14], 8);
+	memcpy(&mask, &message[16], 8);
+	uint32_t flags = message[18], cur_protection = message[22];
+	if (!(flags & VM_FLAGS_ANYWHERE))
+		return false;
+	uint64_t address = 0;
+	long kr = low_map(&address, size, mask, (int) cur_protection);
+	// the reply, as it would arrive: on the reply port, NDR record, return code, address
+	message[0] = 0x1200; // local port: a send-once right
+	message[1] = 44;
+	message[2] = 0;
+	message[3] = local;
+	message[4] = 0;
+	message[5] = 4911;
+	message[6] = 0;
+	message[7] = 1;
+	message[8] = (uint32_t) kr;
+	memcpy(&message[9], &address, 8);
+	return true;
 }
 
 // mach_msg2_trap (macOS 13's mach_msg): the message's header travels in registers and the options are 64 bits wide.
@@ -223,6 +296,8 @@ static long mach_msg2(long* a)
 		header[4] = voucher;
 		header[5] = id;
 	}
+	if ((options & 3) == 3 && !(options & MACH64_MSG_VECTOR) && data && mach_vm_map_request((uint32_t*) data, id, remote, local, send_size))
+		return 0;
 	long args[9] = { (long) data, (long) (uint32_t) options, send_size, rcv_size, rcv_name, (long) timeout, priority, (long) rcv_addr, 0 };
 	if (verbose)
 		LOG("applehost: mach_msg2: options 0x%llx, id %u to 0x%x (reply to 0x%x), %u bytes, receive %u bytes on 0x%x\n", options, id,
@@ -290,6 +365,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		if (args[0] && args[0] != -1)
 			*(uint64_t*) args[0] = cache_base;
 		ret = 0;
+		break;
+	case SYS_objc_bp_assist_cfg_np:
+		ret = -78; // ENOSYS: no branch predictor to configure for objc_msgSend
 		break;
 	case SYS_map_with_linking_np:
 		ret = -78; // ENOSYS: dyld then applies an image's fixups itself
@@ -405,7 +483,18 @@ static void sigsys(int sig, void* info, void* uc)
 			args[1] = start;
 			args[2] = end - start;
 		}
-		mc->x[0] = -nr == MACH_TRAP_mach_msg2 ? mach_msg2(args) : mach(-nr, args);
+		if (-nr == MACH_TRAP_vm_allocate && (args[3] & VM_FLAGS_ANYWHERE) && args[1])
+			mc->x[0] = low_map((uint64_t*) args[1], args[2], 0, 3);
+		else if (-nr == MACH_TRAP_vm_map && (args[4] & VM_FLAGS_ANYWHERE) && args[1])
+			mc->x[0] = low_map((uint64_t*) args[1], args[2], args[3], (int) args[5]);
+		else if (-nr == MACH_TRAP_mach_msg2)
+			mc->x[0] = mach_msg2(args);
+		else
+		{
+			mc->x[0] = mach(-nr, args);
+			if (-nr == MACH_TRAP_task_self)
+				task_self_name = (uint32_t) mc->x[0];
+		}
 		if (verbose)
 			LOG("applehost: mach %d = %llx\n", -nr, mc->x[0]);
 	}
