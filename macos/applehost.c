@@ -538,6 +538,19 @@ static long mach_msg2(long* a)
 		LOG("applehost: mach_msg2: sent %x %x %x %x %x %x %x %x %x %x %x %x %x %x\n", q[6], q[7], q[8], q[9], q[10], q[11], q[12], q[13],
 			q[14], q[15], q[16], q[17], q[18], q[19]);
 	}
+	if (verbose && !trace_terse && (options & MACH64_SEND_MSG) && send_size > 28 && id >= 0x10000000)
+	{
+		// an XPC message: its text (the keys and names in it)
+		char text[400];
+		uint32_t n = send_size - 24 < sizeof(text) - 1 ? send_size - 24 : sizeof(text) - 1;
+		for (uint32_t i = 0; i < n; i++)
+		{
+			char c = ((const char*) data)[24 + i];
+			text[i] = c >= 32 && c < 127 ? c : '.';
+		}
+		text[n] = 0;
+		LOG("applehost: mach_msg2: xpc: %s\n", text);
+	}
 	long ret = mach(MACH_TRAP_mach_msg_overwrite, args);
 	if (verbose && !trace_terse && (options & 2) && ret == 0)
 	{
