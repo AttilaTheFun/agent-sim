@@ -733,6 +733,18 @@ struct jump applehost_adopt_thread(uint64_t self, uint64_t* arguments)
 	return (struct jump) { apple_thread_start, t->apple_tsd };
 }
 
+struct kevent_qos
+{
+	uint64_t ident;
+	int16_t filter;
+	uint16_t flags;
+	int32_t qos;
+	uint64_t udata;
+	uint32_t fflags, xflags;
+	int64_t data;
+	uint64_t ext[4];
+};
+
 // workqueue threads are Apple's libdispatch's only (the kernel side asks for none)
 struct jump applehost_adopt_wqthread(uint64_t self, uint64_t* arguments)
 {
@@ -755,6 +767,15 @@ struct jump applehost_adopt_wqthread(uint64_t self, uint64_t* arguments)
 	struct thread_entry* t = adopt(self, self + apple_tsd_offset);
 	if (verbose && !trace_terse)
 		LOG("applehost: workqueue thread: self 0x%llx, port 0x%llx -> 0x%x, flags 0x%llx\n", self, arguments[1], t->port, arguments[4]);
+	if (verbose && !trace_terse && (arguments[4] & 0x000c0000) && arguments[3])
+	{
+		// the events it is started with (WQ_FLAG_THREAD_KEVENT, WQ_FLAG_THREAD_WORKLOOP: after the workloop's ID)
+		const struct kevent_qos* events = (const struct kevent_qos*) arguments[3];
+		int count = (int) arguments[5];
+		for (int i = 0; i < count && i < 8; i++)
+			LOG("applehost:   event: ident 0x%llx filter %d flags 0x%x fflags 0x%x data %lld ext 0x%llx %lld\n", events[i].ident, events[i].filter,
+				events[i].flags, events[i].fflags, events[i].data, events[i].ext[0], events[i].ext[1]);
+	}
 	if (t->port)
 		arguments[1] = t->port;
 	return (struct jump) { apple_wqthread_start, t->apple_tsd };
@@ -875,17 +896,6 @@ static long own_sysctl(int index, void* old, size_t* old_length, const void* new
 	return 0;
 }
 
-struct kevent_qos
-{
-	uint64_t ident;
-	int16_t filter;
-	uint16_t flags;
-	int32_t qos;
-	uint64_t udata;
-	uint32_t fflags, xflags;
-	int64_t data;
-	uint64_t ext[4];
-};
 
 static void answer(struct linux_mcontext* mc, long ret)
 {
