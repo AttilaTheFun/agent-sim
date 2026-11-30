@@ -1870,6 +1870,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 					u[1] = b[4]; // pbi_ppid
 				}
 				program_uuid((int) args[1], (uint8_t*) (args[4] + 136));
+				*(uint32_t*) args[4] |= 0x10; // PROC_FLAG_LP64: every program here is 64-bit (`log` reads %ld values by it)
 				ret = 192;
 			}
 		}
@@ -1879,6 +1880,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			// PROC_PIDUNIQIDENTIFIERINFO: the UUID is that of the program's arm64e part, the one that runs
 			if (args[0] == 2 && args[2] == 17 && ret >= 16 && args[4])
 				program_uuid((int) args[1], (uint8_t*) args[4]);
+			if (args[0] == 2 && (args[2] == 3 || args[2] == 13) && ret >= 4 && args[4])
+				*(uint32_t*) args[4] |= 0x10; // PROC_PIDTBSDINFO, PROC_PIDT_SHORTBSDINFO: their flags, likewise
 		}
 		break;
 	case SYS___mac_syscall:
