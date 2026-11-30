@@ -882,6 +882,8 @@ static void sigsys(int sig, void* info, void* uc)
 			mc->x[0] = low_map((uint64_t*) args[1], args[2], args[3], (int) args[5]);
 		else if (-nr == MACH_TRAP_mach_msg2)
 			mc->x[0] = mach_msg2(args);
+		else if (-nr == 48 || -nr == 49 || (-nr >= 51 && -nr <= 53))
+			mc->x[0] = 0; // macx_swapon, macx_swapoff, macx_triggers, backing store: launchd turns swap on at boot; there is none to turn
 		else
 		{
 			mc->x[0] = mach(-nr, args);

@@ -42,6 +42,12 @@ rmdir root/dev 2> /dev/null || true
 ln -sfn /Volumes/SystemRoot/dev root/dev
 mkdir -p root/Volumes/SystemRoot root/proc
 
+# launchd's boot tasks mount the boot container's volumes (mount -P <n>): they are here already, and Apple's mount
+# stops for want of an APFS container
+mv root/sbin/mount root/sbin/mount.apple
+printf '%s\n' '#!/bin/sh' "# In a container the boot volumes are already there: the mount phases launchd runs at boot (mount -P <n>) have" "# nothing to do. Anything else is Apple's mount." '[ "$1" = "-P" ] && exit 0' 'exec /sbin/mount.apple "$@"' > root/sbin/mount
+chmod 755 root/sbin/mount
+
 # the cache, baked, where applehost looks for it, with Apple's dyld beside it
 mkdir -p root/System/Library/dyld
 dscbake "$(ls -d cache/*/ | head -1)" root/System/Library/dyld/baked
