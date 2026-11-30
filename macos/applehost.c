@@ -450,6 +450,8 @@ static long mach_msg2(long* a)
 		rcv_addr = v[0].rcv_addr;
 		if (v[0].rcv_size)
 			rcv_size = v[0].rcv_size;
+		// (with a vector the register holds how many elements it has, not the message's size)
+		send_size = v[0].send_size;
 	}
 	if ((options & MACH64_SEND_MSG) && data)
 	{
