@@ -2433,7 +2433,8 @@ static void report_faults(void)
 	static const int signals[] = { 4, 7, 11, 5, 8 }; // Linux's SIGILL, SIGBUS, SIGSEGV, SIGTRAP, SIGFPE
 	for (unsigned i = 0; i < sizeof(signals) / sizeof(signals[0]); i++)
 	{
-		struct linux_sigaction sa = { .handler = fault, .flags = LINUX_SA_SIGINFO };
+		// (on the thread's alternate stack, where it has one: a fault for want of stack is reported too)
+		struct linux_sigaction sa = { .handler = fault, .flags = LINUX_SA_SIGINFO | 0x08000000 /* SA_ONSTACK */ };
 		linux_syscall(signals[i], (long) &sa, (long) &previous_fault[signals[i]], 8, 0, 0, LINUX_NR_rt_sigaction);
 	}
 }
