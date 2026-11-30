@@ -1015,6 +1015,25 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		else
 			LOG("applehost: bsd %ld (%lx, %lx, %lx, %lx) from %llx\n", nr, args[0], args[1], args[2], args[3], mc->pc - 4);
 	}
+	{
+		// A path that is no address at all (softwareupdated unlinks NULL): XNU answers EFAULT; the emulation reads it
+		static const short takes_path[] = { 5, 10, 12, 15, 16, 33, 34, 56, 57, 58, 59, 132, 136, 137, 188, 190, 220, 221, 338, 340, 345, 398, 0 };
+		static const short takes_path_second[] = { 463, 464, 466, 469, 470, 472, 473, 475, 476, 0 };
+		bool null_path = false;
+		for (int i = 0; takes_path[i]; i++)
+			if (takes_path[i] == nr && (uint64_t) args[0] < 0x1000)
+				null_path = true;
+		for (int i = 0; takes_path_second[i]; i++)
+			if (takes_path_second[i] == nr && (uint64_t) args[1] < 0x1000)
+				null_path = true;
+		if (null_path)
+		{
+			if (verbose)
+				LOG("applehost[%d]: bsd %ld with no path: EFAULT\n", trace_pid, nr);
+			answer(mc, -14);
+			return;
+		}
+	}
 	if (verbose && (nr == 55 || (nr == 520 && (int) args[0] <= 1) || (nr == 336 && args[0] == 7 && (int) args[1] <= 1)))
 		LOG("applehost[%d]: bsd %ld (%ld, 0x%lx, 0x%lx): a reboot, or process 1 is ended, from 0x%llx\n", trace_pid, nr, args[0], args[1], args[2], mc->pc - 4);
 	if (verbose && nr == 37 && ((int) args[0] <= 1 || (int) args[1] == 15) && (int) args[1] != 0)
