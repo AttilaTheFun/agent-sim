@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-# Darling's signal handlers and applehost's thread register (macos/applehost.c): every handler the emulation gives
-# Linux enters and leaves through a hook, and so does its call of the program's own handler. With no hook set (a
-# program on Darling's own libSystem) nothing changes.
-#   patch-signals.py <emulation/src>
+# Darling's XNU emulation (libsystem_kernel) for applehost (macos/applehost.c):
+#  - every signal handler the emulation gives Linux enters and leaves through a hook, and so does its call of the
+#    program's own handler (applehost switches the thread register there). With no hook set nothing changes.
+#  - __darling_applehost_interface(): the system call and Mach trap tables, the registered thread entry points, the
+#    hooks, and a flag that says the program's libSystem is Apple's (what x86Sim calls a foreign libSystem).
+#   patch-kernel.py <emulation/src>
 import sys
 
 src = sys.argv[1]
@@ -68,4 +70,62 @@ if "__darling_signal_enter_hook" not in s:
     assert first in s
     s = s.replace(first, HOOKS + first, 1)
     open(p, "w").write(s)
-print("signal hooks in place")
+
+p = src + "/other/mach/lkm.c"
+s = open(p).read()
+if "darling_apple_userland" not in s:
+    old = "	return darling_x86sim_arm64 || (_libkernel_functions != NULL && !darling_libkernel_functions_present());"
+    assert old in s
+    s = s.replace(old, "	return darling_x86sim_arm64 || darling_apple_userland || (_libkernel_functions != NULL && !darling_libkernel_functions_present());", 1)
+    old = "// True when libSystem is not Darling's (e.g. an iOS simulator runtime's)"
+    assert old in s
+    s = s.replace(old, "// applehost: the program and its libSystem are Apple's macOS's own, served through system calls\nbool darling_apple_userland;\n\n" + old, 1)
+    open(p, "w").write(s)
+
+p = src + "/xnu_syscall/bsd/bsd_syscall_table.c"
+s = open(p).read()
+if "__darling_applehost_interface" not in s:
+    s += """
+#ifndef VARIANT_DYLD
+// applehost (macos/applehost.c) serves a program of Apple's macOS through these
+#include <stdbool.h>
+#include <darling/emulation/xnu_syscall/mach/mach_syscall_table.h>
+#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
+extern void* (*__darling_signal_enter_hook)(void);
+extern void (*__darling_signal_exit_hook)(void*);
+extern void* (*__darling_app_handler_enter_hook)(void);
+extern void (*__darling_app_handler_exit_hook)(void*);
+extern bool darling_apple_userland;
+
+struct darling_applehost_interface
+{
+	void** bsd_table;
+	unsigned long bsd_count;
+	void** mach_table;
+	unsigned long mach_count;
+	void** thread_entry;
+	void** wqthread_entry;
+	void* (**signal_enter)(void);
+	void (**signal_exit)(void*);
+	void* (**app_handler_enter)(void);
+	void (**app_handler_exit)(void*);
+	bool* apple_userland;
+};
+
+__attribute__((visibility("default")))
+const struct darling_applehost_interface* __darling_applehost_interface(void)
+{
+	static const struct darling_applehost_interface interface = {
+		__bsd_syscall_table, sizeof(__bsd_syscall_table) / sizeof(__bsd_syscall_table[0]),
+		__mach_syscall_table, sizeof(__mach_syscall_table) / sizeof(__mach_syscall_table[0]),
+		(void**) &pthread_entry_point, (void**) &wqueue_entry_point,
+		&__darling_signal_enter_hook, &__darling_signal_exit_hook,
+		&__darling_app_handler_enter_hook, &__darling_app_handler_exit_hook,
+		&darling_apple_userland,
+	};
+	return &interface;
+}
+#endif
+"""
+    open(p, "w").write(s)
+print("kernel patches in place")

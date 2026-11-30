@@ -1,21 +1,25 @@
 // applehost: Apple's own macOS userland on Darling's kernel emulation.
 //
-// Part of Darling's dyld (built into it by patches/darling-arm64; this file is linked as darling/src/applehost.c).
-// Darling runs a macOS program with its own dyld and its own libSystem. A program of Apple's macOS itself (arm64e,
-// from a restore image) needs Apple's dyld and Apple's dyld shared cache instead, which hold Apple's libSystem and
-// call the kernel themselves (`svc #0x80`). When the root has a baked cache (dscbake), Darling's dyld does not load
-// the program: it stays in the process as its kernel. It
+// A program of Apple's macOS itself (arm64e, from a restore image) needs Apple's dyld and Apple's dyld shared cache,
+// which hold Apple's libSystem and call the kernel themselves (`svc #0x80`). mldr starts this program in its place
+// (in a root with a baked cache, dscbake): an ordinary Darling program, with Darling's dyld, libSystem and the whole
+// of Darling's XNU emulation, which never runs the Apple program's code as its own but serves it as its kernel. It
 //
-//   - maps the baked cache at the cache's own address, as a Mac's kernel has it mapped in every process;
-//   - maps Apple's dyld (/usr/lib/dyld's arm64e slice) as a Mac's kernel does at exec;
-//   - has Linux deliver every system call made by Apple's code (a seccomp filter on the caller's address) as a
-//     SIGSYS, whose handler runs the call in Darling's emulation and answers as XNU does;
-//   - jumps to Apple's dyld with the stack mldr built.
+//   - maps the Apple program, Apple's dyld (/usr/lib/dyld's arm64e slice) and the baked cache where a Mac's kernel
+//     has them;
+//   - has Linux deliver every system call made from outside the kernel side's own code (a seccomp filter on the
+//     caller's address) as a SIGSYS, whose handler runs the call in Darling's emulation and answers as XNU does;
+//   - jumps to Apple's dyld with the stack XNU leaves a new process.
+//
+// Two sides in one process. The kernel side is this program, Darling's libraries (which dyld places above 2^46 for
+// a program loaded there, as this one is), Darling's dyld (at 64 GB) and Linux's own libraries. The Apple side is
+// everything else, below 2^46. Each thread has two identities: Apple's libpthread's (its TSD base, which Apple's
+// code reads from the thread register) and the kernel side's (Linux's thread pointer, which glibc and Darling's
+// libraries need, and a TSD of its own for Darling's libSystem). The thread register is switched at every crossing:
+// the SIGSYS handler, Darling's signal handlers, and the entry of a new thread.
 //
 // The thread register: Apple's code reads its thread's TSD base from TPIDRRO_EL0, which Linux leaves zero. dscbake
-// (and patch_code here, for images outside the cache) turned those reads into reads of TPIDR_EL0, so TPIDR_EL0 holds
-// the Darwin TSD base while Apple's code runs and Linux's thread pointer (glibc's, which mldr's native side needs)
-// while the handler does. The handler finds its thread's two values by Linux thread ID.
+// (and patch_code here, for images outside the cache) turned those reads into reads of TPIDR_EL0.
 #include <fcntl.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
@@ -27,21 +31,48 @@
 #include <unistd.h>
 
 extern void _simple_dprintf(int fd, const char* format, ...);
-extern long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr);
-// Darling's emulation of XNU's system calls and Mach traps (libsystem_kernel, linked into dyld), by number
-extern void* __bsd_syscall_table[];
-extern void* __mach_syscall_table[128];
-extern unsigned long __applehost_bsd_syscall_count(void);
-extern void sys_thread_set_tsd_base(void* base, int unused);
+extern void _thread_set_tsd_base(void* base);
 extern uint64_t mach_absolute_time(void);
 extern uint64_t mach_continuous_time(void);
 
+// What Darling's libsystem_kernel gives applehost (patch-kernel.py): its emulation of XNU's system calls and Mach
+// traps by number, the thread entry points registered with it, and the hooks of its signal handlers
+struct darling_applehost_interface
+{
+	void** bsd_table;
+	unsigned long bsd_count;
+	void** mach_table;
+	unsigned long mach_count;
+	void** thread_entry;
+	void** wqthread_entry;
+	void* (**signal_enter)(void);
+	void (**signal_exit)(void*);
+	void* (**app_handler_enter)(void);
+	void (**app_handler_exit)(void*);
+	bool* apple_userland;
+};
+extern const struct darling_applehost_interface* __darling_applehost_interface(void);
+static const struct darling_applehost_interface* kernel;
+
+// a Linux system call, made here (the emulation's own entry is private to it)
+static long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr)
+{
+	register long x0 __asm__("x0") = a1;
+	register long x1 __asm__("x1") = a2;
+	register long x2 __asm__("x2") = a3;
+	register long x3 __asm__("x3") = a4;
+	register long x4 __asm__("x4") = a5;
+	register long x5 __asm__("x5") = a6;
+	register long x8 __asm__("x8") = nr;
+	__asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x8) : "memory");
+	return x0;
+}
+
 #define BAKED "/System/Library/dyld/baked"
 #define APPLE_DYLD_BASE 0x17e000000ULL
-// Apple's code lives in [4 GB, 64 GB): the program, Apple's dyld, the cache, and what the emulation maps for them.
-// Darling's dyld (this code) is at 64 GB, mldr and Linux's libraries far above.
-#define TRAP_LOW_GB 1
-#define TRAP_HIGH_GB 16
+// The kernel side's code: from 2^46 up (this program, Darling's libraries, Linux's), and Darling's dyld at 64 GB
+#define KERNEL_SIDE 0x400000000000ull
+#define DARLING_DYLD_GB4 0x10
 
 // Linux, arm64
 #define LINUX_NR_rt_sigaction 134
@@ -166,22 +197,22 @@ typedef long (*call9)(long, long, long, long, long, long, long, long, long);
 
 static long bsd(long nr, long* a)
 {
-	if (nr <= 0 || nr >= (long) __applehost_bsd_syscall_count() || !__bsd_syscall_table[nr])
+	if (nr <= 0 || nr >= (long) kernel->bsd_count || !kernel->bsd_table[nr])
 	{
 		LOG("applehost: BSD system call %ld is not emulated\n", nr);
 		return -78; // ENOSYS
 	}
-	return ((call9) __bsd_syscall_table[nr])(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+	return ((call9) kernel->bsd_table[nr])(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
 }
 
 static long mach(long nr, long* a)
 {
-	if (nr <= 0 || nr >= 128 || !__mach_syscall_table[nr])
+	if (nr <= 0 || nr >= (long) kernel->mach_count || !kernel->mach_table[nr])
 	{
 		LOG("applehost: Mach trap %ld is not emulated\n", nr);
 		return 0x10000003; // MACH_SEND_INVALID_DEST, what an unknown trap answers
 	}
-	return ((call9) __mach_syscall_table[nr])(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+	return ((call9) kernel->mach_table[nr])(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
 }
 
 // Where XNU puts a process's memory: low, from the bottom of its address space up. Apple's malloc (xzone) counts on
@@ -321,6 +352,137 @@ static long mach_msg2(long* a)
 	return ret;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Threads. Apple's libpthread registers where a new thread and a workqueue thread start (bsdthread_register); the
+// emulation starts them there, on its own side of the fence: Linux's thread pointer in the thread register, and a
+// TSD base (for Darling's libraries) that it computed for Darling's libpthread, not Apple's. So it is given entry
+// points here instead, which give the thread its two identities and go on to Apple's.
+
+#define SYS_bsdthread_register 366
+#define LINUX_NR_munmap 215
+#define KERNEL_TSD_SIZE 0x8000
+
+struct registration_data // libpthread's _pthread_registration_data, its first fields
+{
+	uint64_t version, dispatch_queue_offset, main_qos;
+	uint32_t tsd_offset;
+};
+
+static uint64_t apple_thread_start, apple_wqthread_start, apple_tsd_offset;
+static uint64_t darling_thread_start, darling_wqthread_start, darling_tsd_offset;
+extern void applehost_thread_entry(void);
+extern void applehost_wqthread_entry(void);
+
+struct jump
+{
+	uint64_t entry, tp;
+};
+
+// the kernel side's TSD of a thread Apple's libpthread made: a block of its own, laid out as Darling's libpthread
+// lays out a thread (its TSD at darling_tsd_offset), with the slots Darling's libraries read before they write
+static void kernel_identity(void)
+{
+	long block = linux_syscall(0, KERNEL_TSD_SIZE, 3, 0x22 /* MAP_PRIVATE | MAP_ANONYMOUS */, -1, 0, LINUX_NR_mmap);
+	if (block < 0 && block > -4096)
+		return;
+	uint64_t* tsd = (uint64_t*) (block + darling_tsd_offset);
+	tsd[0] = block;                         // pthread_self
+	tsd[1] = block + KERNEL_TSD_SIZE - 64;  // where errno is
+	_thread_set_tsd_base(tsd);
+}
+
+static struct thread_entry* adopt(uint64_t apple_tsd)
+{
+	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
+	struct thread_entry* t = thread_entry(tid, true);
+	if (!t)
+	{
+		LOG("applehost: too many threads\n");
+		linux_syscall(71, 0, 0, 0, 0, 0, 94);
+	}
+	uint64_t tp = get_tp();
+	if (t->native_tp != tp)
+	{
+		// a new thread (or a Linux thread ID used again)
+		t->native_tp = tp;
+		kernel_identity();
+	}
+	t->apple_tsd = apple_tsd;
+	return t;
+}
+
+// from applehost_thread_entry: x0 is the thread (its pthread_t), the stack is the thread's own
+struct jump applehost_adopt_thread(uint64_t self)
+{
+	// a thread of Darling's own libpthread (the kernel side's helpers): its structures are the kernel side's
+	if (self >= KERNEL_SIDE || !apple_thread_start)
+		return (struct jump) { darling_thread_start, 0 };
+	struct thread_entry* t = adopt(self + apple_tsd_offset);
+	return (struct jump) { apple_thread_start, t->apple_tsd };
+}
+
+// workqueue threads are Apple's libdispatch's only (the kernel side asks for none)
+struct jump applehost_adopt_wqthread(uint64_t self)
+{
+	if (!apple_wqthread_start)
+		return (struct jump) { darling_wqthread_start, 0 };
+	struct thread_entry* t = adopt(self + apple_tsd_offset);
+	return (struct jump) { apple_wqthread_start, t->apple_tsd };
+}
+
+// The entries themselves: every argument register is Apple's (thread_start and start_wqthread take six), kept
+// across the call above; then the thread register, and on to the entry.
+__asm__(".text\n.align 2\n"
+		".globl _applehost_thread_entry\n"
+		"_applehost_thread_entry:\n"
+		"	stp x0, x1, [sp, #-80]!\n"
+		"	stp x2, x3, [sp, #16]\n"
+		"	stp x4, x5, [sp, #32]\n"
+		"	stp x6, x7, [sp, #48]\n"
+		"	stp x29, x30, [sp, #64]\n"
+		"	bl _applehost_adopt_thread\n"
+		"	b Lapplehost_enter_thread\n"
+		".globl _applehost_wqthread_entry\n"
+		"_applehost_wqthread_entry:\n"
+		"	stp x0, x1, [sp, #-80]!\n"
+		"	stp x2, x3, [sp, #16]\n"
+		"	stp x4, x5, [sp, #32]\n"
+		"	stp x6, x7, [sp, #48]\n"
+		"	stp x29, x30, [sp, #64]\n"
+		"	bl _applehost_adopt_wqthread\n"
+		"Lapplehost_enter_thread:\n"
+		"	mov x16, x0\n"
+		"	mov x17, x1\n"
+		"	ldp x29, x30, [sp, #64]\n"
+		"	ldp x6, x7, [sp, #48]\n"
+		"	ldp x4, x5, [sp, #32]\n"
+		"	ldp x2, x3, [sp, #16]\n"
+		"	ldp x0, x1, [sp], #80\n"
+		"	cbz x17, 1f\n"
+		"	msr tpidr_el0, x17\n"
+		"1:	br x16\n");
+
+static long bsdthread_register(long* args)
+{
+	const struct registration_data* data = (const struct registration_data*) args[3];
+	if (!darling_thread_start)
+	{
+		// what Darling's own libpthread registered when this program started
+		darling_thread_start = (uint64_t) *kernel->thread_entry;
+		darling_wqthread_start = (uint64_t) *kernel->wqthread_entry;
+	}
+	apple_thread_start = args[0];
+	apple_wqthread_start = args[1];
+	apple_tsd_offset = data && args[4] >= sizeof(*data) ? data->tsd_offset : 0;
+	args[0] = (long) applehost_thread_entry;
+	args[1] = (long) applehost_wqthread_entry;
+	long features = bsd(SYS_bsdthread_register, args);
+	if (verbose)
+		LOG("applehost: bsdthread_register: Apple's thread_start 0x%llx, start_wqthread 0x%llx, TSD at +0x%llx; features 0x%lx\n",
+			apple_thread_start, apple_wqthread_start, apple_tsd_offset, features);
+	return features;
+}
+
 static void answer(struct linux_mcontext* mc, long ret)
 {
 	if (ret < 0 && ret >= -4095)
@@ -374,6 +536,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		break;
 	case SYS_map_with_linking_np:
 		ret = -78; // ENOSYS: dyld then applies an image's fixups itself
+		break;
+	case SYS_bsdthread_register:
+		ret = bsdthread_register(args);
 		break;
 	case SYS_crossarch_trap:
 		ret = -78; // ENOSYS: not a translated process
@@ -455,9 +620,8 @@ static void sigsys(int sig, void* info, void* uc)
 		case 1: // sys_dcache_flush
 			mc->x[0] = 0;
 			break;
-		case 2: // thread_set_cthread_self
+		case 2: // thread_set_cthread_self: Apple's side of the thread only
 			t->apple_tsd = mc->x[0];
-			sys_thread_set_tsd_base((void*) mc->x[0], 0);
 			mc->x[0] = 0;
 			break;
 		case 3: // thread_get_cthread_self
@@ -563,10 +727,6 @@ static void report_faults(void)
 }
 
 // The thread register around Darling's signal handlers and the program's own (patch-signals.py)
-extern void* (*__darling_signal_enter_hook)(void);
-extern void (*__darling_signal_exit_hook)(void*);
-extern void* (*__darling_app_handler_enter_hook)(void);
-extern void (*__darling_app_handler_exit_hook)(void*);
 
 static void* signal_enter(void)
 {
@@ -613,15 +773,19 @@ static bool trap_system_calls(void)
 		LOG("applehost: cannot handle SIGSYS: %ld\n", r);
 		return false;
 	}
-	// the upper half of the caller's address, in GB/4: trap [TRAP_LOW_GB * 4 GB, TRAP_HIGH_GB * 4 GB)
+	// by the upper half of the caller's address: the kernel side's code may call Linux, everything else is Apple's
 	static struct sock_filter filter[] = {
-		{ 0x20, 0, 0, 12 },                  // A = instruction_pointer >> 32
-		{ 0x35, 0, 2, TRAP_LOW_GB },         // A >= low ? next : allow
-		{ 0x35, 1, 0, TRAP_HIGH_GB },        // A >= high ? allow : trap
+		{ 0x20, 0, 0, 12 },                              // A = instruction_pointer >> 32
+		{ 0x35, 2, 0, (uint32_t) (KERNEL_SIDE >> 32) },  // A >= 2^46 >> 32 ? allow
+		{ 0x15, 1, 0, DARLING_DYLD_GB4 },                // A == Darling's dyld ? allow
 		{ 0x06, 0, 0, SECCOMP_RET_TRAP },
 		{ 0x06, 0, 0, SECCOMP_RET_ALLOW },
 	};
 	struct sock_fprog prog = { .len = sizeof(filter) / sizeof(filter[0]), .filter = filter };
+	// one filter serves a process and all it execs (filters are inherited and never leave): only a process that has
+	// none installs it
+	if (linux_syscall(21 /* PR_GET_SECCOMP */, 0, 0, 0, 0, 0, LINUX_NR_prctl) == LINUX_SECCOMP_MODE_FILTER)
+		return true;
 	r = linux_syscall(LINUX_PR_SET_SECCOMP, LINUX_SECCOMP_MODE_FILTER, (long) &prog, 0, 0, 0, LINUX_NR_prctl);
 	if (r != 0)
 	{
@@ -793,12 +957,14 @@ static bool map_cache(void)
 // ---------------------------------------------------------------------------------------------------------------------
 // Apple's dyld
 
-// maps the arm64e slice of a dyld at APPLE_DYLD_BASE; its entry point, or 0
-static uint64_t map_apple_dyld(const char* path)
+// Maps the arm64e slice of a Mach-O file as XNU does at exec: a program (MH_EXECUTE) at the addresses it was linked for,
+// a dyld (MH_DYLINKER) at `base`. Answers where its header is and, for a dyld, its entry point; false if the file is
+// not such a file.
+static bool map_image(const char* path, uint32_t filetype, uint64_t base, uint64_t* header, uint64_t* entry)
 {
 	int fd = open(path, O_RDONLY);
 	if (fd < 0)
-		return 0;
+		return false;
 	uint64_t slice = 0;
 	struct fat_header fat;
 	if (pread(fd, &fat, sizeof(fat), 0) != sizeof(fat))
@@ -820,50 +986,56 @@ static uint64_t map_apple_dyld(const char* path)
 		if (!found)
 			goto fail;
 	}
-	static char commands[32 * 1024];
+	static char commands[64 * 1024];
 	struct mach_header_64 mh;
-	if (pread(fd, &mh, sizeof(mh), slice) != sizeof(mh) || mh.magic != MH_MAGIC_64 || mh.filetype != MH_DYLINKER
+	if (pread(fd, &mh, sizeof(mh), slice) != sizeof(mh) || mh.magic != MH_MAGIC_64 || mh.filetype != filetype
+		|| mh.cputype != CPU_TYPE_ARM64 || (mh.cpusubtype & 0xffffff) != CPU_SUBTYPE_ARM64E
 		|| mh.sizeofcmds > sizeof(commands) || pread(fd, commands, mh.sizeofcmds, slice + sizeof(mh)) != mh.sizeofcmds)
 		goto fail;
-	uint64_t entry = 0;
+	*header = 0;
+	*entry = 0;
 	const struct load_command* lc = (const struct load_command*) commands;
 	for (uint32_t i = 0; i < mh.ncmds; i++, lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
 	{
 		if (lc->cmd == LC_SEGMENT_64)
 		{
 			const struct segment_command_64* seg = (const struct segment_command_64*) lc;
-			if (seg->vmsize == 0)
+			if (seg->vmsize == 0 || (seg->initprot == 0 && seg->filesize == 0)) // __PAGEZERO: nothing to map
 				continue;
 			uint64_t size = (seg->vmsize + 0x3fff) & ~0x3fffULL;
 			// writable while it is filled and patched; its own protection afterwards
-			char* at = mmap((void*) (APPLE_DYLD_BASE + seg->vmaddr), size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
-			if (at != (char*) (APPLE_DYLD_BASE + seg->vmaddr))
+			char* at = mmap((void*) (base + seg->vmaddr), size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+			if (at != (char*) (base + seg->vmaddr))
 				goto fail;
 			if (seg->filesize && pread(fd, at, seg->filesize, slice + seg->fileoff) != (ssize_t) seg->filesize)
 				goto fail;
+			if (seg->fileoff == 0 && seg->filesize)
+				*header = base + seg->vmaddr;
 		}
 		else if (lc->cmd == LC_UNIXTHREAD)
 		{
 			// arm_thread_state64: flavor, count, x0-x28, fp, lr, sp, pc
 			const uint64_t* state = (const uint64_t*) ((const char*) lc + 16);
-			entry = APPLE_DYLD_BASE + state[32];
+			*entry = base + state[32];
 		}
 	}
 	close(fd);
-	patch_image((const struct mach_header_64*) APPLE_DYLD_BASE, APPLE_DYLD_BASE, true);
+	if (!*header)
+		return false;
+	patch_image((const struct mach_header_64*) *header, base, true);
 	lc = (const struct load_command*) commands;
 	for (uint32_t i = 0; i < mh.ncmds; i++, lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
 	{
 		if (lc->cmd != LC_SEGMENT_64)
 			continue;
 		const struct segment_command_64* seg = (const struct segment_command_64*) lc;
-		if (seg->vmsize)
-			mprotect((void*) (APPLE_DYLD_BASE + seg->vmaddr), (seg->vmsize + 0x3fff) & ~0x3fffULL, seg->initprot & 7);
+		if (seg->vmsize && !(seg->initprot == 0 && seg->filesize == 0))
+			mprotect((void*) (base + seg->vmaddr), (seg->vmsize + 0x3fff) & ~0x3fffULL, seg->initprot & 7);
 	}
-	return entry;
+	return true;
 fail:
 	close(fd);
-	return 0;
+	return false;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -906,7 +1078,7 @@ static bool has_key(const char** apple, const char* key)
 
 // a copy of the stack's vectors below the stack mldr made (its strings stay where they are), with XNU's apple strings
 // added, into exec_vectors; how many words
-static long exec_stack(uint64_t* sp)
+static long exec_stack(uint64_t* sp, uint64_t program)
 {
 	long argc = (long) sp[1];
 	const char** argv = (const char**) &sp[2];
@@ -959,12 +1131,19 @@ static long exec_stack(uint64_t* sp)
 		_exit(71);
 	}
 	uint64_t* p = exec_vectors;
-	*p++ = sp[0];
+	*p++ = program;
 	*p++ = sp[1];
 	for (long i = 0; i <= argc; i++)
 		*p++ = (uint64_t) argv[i];
-	for (long i = 0; i <= envc; i++)
-		*p++ = (uint64_t) envp[i];
+	// the environment as the program was given it: mldr hid its DYLD_ variables from Darling's dyld (which loaded
+	// this program) under a prefix, and pointed that dyld at Darling's own tree
+	for (long i = 0; i < envc; i++)
+	{
+		if (strncmp(envp[i], "DYLD_ROOT_PATH=/Volumes/SystemRoot/", 35) == 0)
+			continue;
+		*p++ = (uint64_t) (strncmp(envp[i], "APPLEHOST_DYLD_", 15) == 0 ? envp[i] + 10 : envp[i]);
+	}
+	*p++ = 0;
 	for (long i = 0; i < applec; i++)
 	{
 		if (verbose)
@@ -977,8 +1156,8 @@ static long exec_stack(uint64_t* sp)
 			LOG("applehost: apple[+] %s\n", added[i]);
 		*p++ = (uint64_t) added[i];
 	}
-	*p = 0;
-	return words;
+	*p++ = 0;
+	return p - exec_vectors;
 }
 
 // copies the vectors to the stack (below the ones mldr made) and jumps to Apple's dyld, as XNU leaves a new process:
@@ -1007,15 +1186,10 @@ __attribute__((noreturn, naked)) static void enter(uint64_t entry, uint64_t* sta
 			"br x16\n");
 }
 
-// Called by Darling's dyld once it can make system calls, before it looks at the program. Returns when the program is
-// not Apple's (not arm64e) or the root has no baked cache: Darling's dyld then loads it as ever.
-void darling_apple_host(const struct mach_header_64* program, const char** argv)
+int main(int argc, const char** argv, const char** envp, const char** apple)
 {
-	const char** envp = argv;
-	while (*envp)
-		envp++;
-	for (envp++; *envp; envp++)
-		if (strncmp(*envp, "APPLEHOST_VERBOSE=", 18) == 0)
+	for (const char** e = envp; *e; e++)
+		if (strncmp(*e, "APPLEHOST_VERBOSE=", 18) == 0)
 			verbose = true;
 	if (verbose)
 	{
@@ -1025,51 +1199,61 @@ void darling_apple_host(const struct mach_header_64* program, const char** argv)
 		else if (linux_syscall(2, 0 /* F_DUPFD */, LOG_FD, 0, 0, 0, LINUX_NR_fcntl) == LOG_FD)
 			log_fd = LOG_FD;
 	}
-	if (verbose)
-		LOG("applehost: %s: cpu type 0x%x subtype 0x%x\n", argv[0], program->cputype, program->cpusubtype);
-	if (program->cputype != CPU_TYPE_ARM64 || (program->cpusubtype & 0xffffff) != CPU_SUBTYPE_ARM64E)
-		return;
-	if (access(BAKED "/map.txt", R_OK) != 0)
+	// the program: the one mldr was asked to run (executable_path), not this one
+	const char* path = NULL;
+	for (const char** a = apple; *a; a++)
+		if (strncmp(*a, "executable_path=", 16) == 0)
+			path = *a + 16;
+	if (!path)
 	{
-		if (verbose)
-			LOG("applehost: no " BAKED "/map.txt\n");
-		return;
+		LOG("applehost: started without a program (it is started by mldr, in place of a program of Apple's macOS)\n");
+		return 71;
 	}
+	if (verbose)
+		LOG("applehost: %s\n", path);
+	kernel = __darling_applehost_interface();
+	*kernel->apple_userland = true;
+	// Darling's libpthread's TSD, in its thread structure
+	// (slot 0 of a thread's TSD holds its pthread_self)
+	extern void* pthread_self(void);
+	uint64_t self = (uint64_t) pthread_self();
+	for (int i = 0; i < 512; i++)
+		if (((const uint64_t*) self)[i] == self)
+		{
+			darling_tsd_offset = i * 8;
+			break;
+		}
 	if (!map_cache())
 	{
 		LOG("applehost: cannot map the dyld cache of " BAKED "\n");
-		_exit(71);
+		return 71;
 	}
-	uint64_t entry = map_apple_dyld(BAKED "/dyld");
-	if (!entry)
-		entry = map_apple_dyld("/usr/lib/dyld");
-	if (!entry)
+	uint64_t program = 0, dyld = 0, entry = 0, unused = 0;
+	if (!map_image(path, MH_EXECUTE, 0, &program, &unused))
+	{
+		LOG("applehost: %s is not an arm64e program\n", path);
+		return 71;
+	}
+	if (!map_image(BAKED "/dyld", MH_DYLINKER, APPLE_DYLD_BASE, &dyld, &entry) && !map_image("/usr/lib/dyld", MH_DYLINKER, APPLE_DYLD_BASE, &dyld, &entry))
 	{
 		LOG("applehost: no arm64e dyld at " BAKED "/dyld or /usr/lib/dyld\n");
-		_exit(71);
+		return 71;
 	}
-	// the program itself (mldr mapped it): its own reads of the thread register
-	uint64_t slide = 0;
-	const struct load_command* lc = (const struct load_command*) (program + 1);
-	for (uint32_t i = 0; i < program->ncmds; i++, lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
-		if (lc->cmd == LC_SEGMENT_64 && strcmp(((const struct segment_command_64*) lc)->segname, "__TEXT") == 0)
-			slide = (uint64_t) program - ((const struct segment_command_64*) lc)->vmaddr;
-	patch_image(program, slide, false);
-
 	long tid = linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid);
 	struct thread_entry* t = thread_entry(tid, true);
 	t->native_tp = get_tp();
 	t->apple_tsd = (uint64_t) zero_tsd;
-	__darling_signal_enter_hook = signal_enter;
-	__darling_signal_exit_hook = signal_exit;
-	__darling_app_handler_enter_hook = app_handler_enter;
-	__darling_app_handler_exit_hook = app_handler_exit;
+	*kernel->signal_enter = signal_enter;
+	*kernel->signal_exit = signal_exit;
+	*kernel->app_handler_enter = app_handler_enter;
+	*kernel->app_handler_exit = app_handler_exit;
 	if (!trap_system_calls())
-		_exit(71);
+		return 71;
 	if (verbose)
 		report_faults();
 	if (verbose)
-		LOG("applehost: Apple's dyld at 0x%llx, entry 0x%llx\n", APPLE_DYLD_BASE, entry);
-	long words = exec_stack((uint64_t*) (argv - 2));
+		LOG("applehost: the program at 0x%llx, Apple's dyld at 0x%llx, entry 0x%llx\n", program, dyld, entry);
+	// the stack mldr built (the program's header, argc, argv, envp, apple), remade for Apple's dyld
+	long words = exec_stack((uint64_t*) (argv - 2), program);
 	enter(entry, (uint64_t*) (argv - 2), t->apple_tsd, exec_vectors, words);
 }

@@ -6,17 +6,34 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 D=${1:-$HOME/darling}
 DYLD=$D/src/external/dyld
 EMU=$D/src/external/xnu/darling/src/libsystem_kernel/emulation
-cp "$HERE/applehost.c" "$DYLD/darling/src/applehost.c"
-grep -q applehost.c "$DYLD/CMakeLists.txt" || sed -i 's|^\tdarling/src/hell.c$|\tdarling/src/hell.c\n\tdarling/src/applehost.c|' "$DYLD/CMakeLists.txt"
-grep -q darling_apple_host "$DYLD/src/dyldInitialization.cpp" || python3 - "$DYLD/src/dyldInitialization.cpp" <<'PY'
+# (an earlier applehost was part of Darling's dyld: out of it again)
+rm -f "$DYLD/darling/src/applehost.c"
+sed -i '/darling\/src\/applehost.c/d' "$DYLD/CMakeLists.txt"
+python3 - "$DYLD/src" <<'PY'
 import sys
-p = sys.argv[1]
+d = sys.argv[1]
+p = d + "/dyldInitialization.cpp"
 s = open(p).read()
-s = s.replace('extern "C" void sigexc_setup(void);\n', 'extern "C" void sigexc_setup(void);\nextern "C" void darling_apple_host(const void* program, const char** argv);\n', 1)
-old = '#ifdef DARLING\n\tsigexc_setup();\n#endif\n'
-assert old in s
-s = s.replace(old, '#ifdef DARLING\n\tsigexc_setup();\n\t// a program of Apple\'s macOS itself, in a root with a baked dyld cache: Apple\'s dyld loads it (never returns)\n\tdarling_apple_host(appsMachHeader, argv);\n#endif\n', 1)
-open(p, 'w').write(s)
+s = s.replace('extern "C" void darling_apple_host(const void* program, const char** argv);\n', '')
+s = s.replace("\t// a program of Apple's macOS itself, in a root with a baked dyld cache: Apple's dyld loads it (never returns)\n\tdarling_apple_host(appsMachHeader, argv);\n", '')
+# a program loaded above 2^46 (applehost: the kernel side of an Apple program) keeps its dylibs there too, out of the
+# low addresses the Apple program's own images and memory take
+if "gDarlingDylibArenaBase" not in s:
+    old = "#ifdef DARLING\n\tsigexc_setup();\n#endif\n"
+    assert old in s
+    s = s.replace(old, "#ifdef DARLING\n\tsigexc_setup();\n#if defined(__arm64__)\n\tif ((uintptr_t)appsMachHeader >= 0x400000000000ULL)\n\t\tgDarlingDylibArenaBase = 0x480000000000ULL;\n#endif\n#endif\n", 1)
+    s = s.replace('extern "C" void sigexc_setup(void);\n', 'extern "C" void sigexc_setup(void);\nextern "C" uintptr_t gDarlingDylibArenaBase;\n', 1)
+open(p, "w").write(s)
+p = d + "/ImageLoaderMachO.cpp"
+s = open(p).read()
+if "gDarlingDylibArenaBase" not in s:
+    old = "	static uintptr_t fgDarlingNextDylibAddr = DARLING_DYLIB_ARENA_BASE;"
+    assert old in s
+    s = s.replace(old, "	static uintptr_t fgDarlingNextDylibAddr = gDarlingDylibArenaBase;", 1)
+    old = '#include "DarlingDylibArena.h"'
+    assert old in s
+    s = s.replace(old, old + '\nextern "C" { uintptr_t gDarlingDylibArenaBase = DARLING_DYLIB_ARENA_BASE; }', 1)
+open(p, "w").write(s)
 PY
 # the size of the BSD table, which only its own file knows
 grep -q __applehost_bsd_syscall_count "$EMU/src/xnu_syscall/bsd/bsd_syscall_table.c" || cat >> "$EMU/src/xnu_syscall/bsd/bsd_syscall_table.c" <<'C'
@@ -83,8 +100,8 @@ s = s.replace(old, """	// inherited by every process of the container
 s = s.replace("#include <", "#include <sys/personality.h>\n#include <", 1)
 open(p, 'w').write(s)
 PY
-# the emulation's signal handlers and applehost's thread register
-python3 "$HERE/patch-signals.py" "$EMU/src"
+# the emulation: applehost's interface to it, and its signal handlers' hooks
+python3 "$HERE/patch-kernel.py" "$EMU/src"
 # mldr: the commpage's read-only page (macOS 14 and later read the page sizes and other fixed fields from a second
 # page, 32K below the first), and the main thread's stack below it instead of over it
 grep -q "read-only commpage" "$D/src/startup/mldr/commpage.c" || python3 - "$D/src/startup/mldr" <<'PY'
@@ -121,6 +138,111 @@ s = s.replace(old, """#if __aarch64__
 	lr->stack_top = 0xFFFFF4000UL; // below the read-only commpage
 #elif __x86_64__
 	lr->stack_top = commpage_address(true);""", 1)
+open(p, "w").write(s)
+PY
+# mldr: a program of Apple's macOS (an arm64e slice, in a root with a baked cache) is started as applehost, which
+# serves it. Its DYLD_ variables are hidden from Darling's dyld, which loads applehost from Darling's own tree.
+grep -q apple_userland_program "$D/src/startup/mldr/mldr.c" || python3 - "$D/src/startup/mldr/mldr.c" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "int main(int argc, char** argv, char** envp)\n{"
+assert old in s
+s = s.replace(old, r"""#if defined(__aarch64__)
+// applehost (agent-sim's macos/): is this a program of Apple's macOS, in a root whose dyld cache is baked?
+static bool apple_userland_program(const char* path)
+{
+	uint8_t head[8 + 20 * 8];
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	ssize_t n = read(fd, head, sizeof(head));
+	close(fd);
+	if (n < 32)
+		return false;
+	bool arm64e = false;
+	uint32_t magic = ((uint32_t)head[0] << 24) | (head[1] << 16) | (head[2] << 8) | head[3];
+	if (magic == 0xcafebabe)
+	{
+		uint32_t count = ((uint32_t)head[4] << 24) | (head[5] << 16) | (head[6] << 8) | head[7];
+		for (uint32_t i = 0; i < count && 8 + (i + 1) * 20 <= (uint32_t)n; i++)
+		{
+			const uint8_t* a = head + 8 + i * 20;
+			uint32_t type = ((uint32_t)a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3];
+			uint32_t subtype = ((uint32_t)a[4] << 24) | (a[5] << 16) | (a[6] << 8) | a[7];
+			if (type == 0x0100000c && (subtype & 0xffffff) == 2)
+				arm64e = true;
+		}
+	}
+	else if (magic == 0xcffaedfe)
+	{
+		uint32_t type, subtype, filetype;
+		memcpy(&type, head + 4, 4);
+		memcpy(&subtype, head + 8, 4);
+		memcpy(&filetype, head + 12, 4);
+		arm64e = type == 0x0100000c && (subtype & 0xffffff) == 2 && filetype == 2 /* MH_EXECUTE */;
+	}
+	if (!arm64e)
+		return false;
+	// the root: the directory above the program that holds a baked cache
+	static char dir[4096], marker[4200];
+	strncpy(dir, path, sizeof(dir) - 1);
+	for (;;)
+	{
+		char* slash = strrchr(dir, '/');
+		if (slash == NULL || slash == dir)
+			return false;
+		*slash = '\0';
+		snprintf(marker, sizeof(marker), "%s/System/Library/dyld/baked/map.txt", dir);
+		if (access(marker, R_OK) == 0)
+			return true;
+	}
+}
+
+static void host_apple_program(struct load_results* lr)
+{
+	char** nenv = malloc((lr->envc + 2) * sizeof(char*));
+	size_t k = 0;
+	for (size_t i = 0; i < lr->envc; i++)
+	{
+		if (strncmp(lr->envp[i], "DYLD_", 5) == 0)
+		{
+			char* hidden = malloc(strlen(lr->envp[i]) + sizeof("APPLEHOST_"));
+			strcpy(hidden, "APPLEHOST_");
+			strcat(hidden, lr->envp[i]);
+			nenv[k++] = hidden;
+		}
+		else
+			nenv[k++] = lr->envp[i];
+	}
+	nenv[k++] = "DYLD_ROOT_PATH=/Volumes/SystemRoot" INSTALL_PREFIX "/libexec/darling";
+	nenv[k] = NULL;
+	lr->envp = nenv;
+	lr->envc = k;
+}
+#endif
+
+""" + old, 1)
+old = """#ifdef __i386__
+	load(filename, CPU_TYPE_X86, false, argv, &mldr_load_results); // accept i386 only
+#else
+	load(filename, 0, false, argv, &mldr_load_results);
+#endif"""
+assert old in s
+s = s.replace(old, """#ifdef __i386__
+	load(filename, CPU_TYPE_X86, false, argv, &mldr_load_results); // accept i386 only
+#elif defined(__aarch64__)
+	if (apple_userland_program(filename))
+	{
+		// filename stays the program's (executable_path, which applehost reads); applehost is what is loaded
+		host_apple_program(&mldr_load_results);
+		load(INSTALL_PREFIX "/libexec/darling/usr/libexec/darling/applehost", 0, false, argv, &mldr_load_results);
+	}
+	else
+		load(filename, 0, false, argv, &mldr_load_results);
+#else
+	load(filename, 0, false, argv, &mldr_load_results);
+#endif""", 1)
 open(p, "w").write(s)
 PY
 # mldr: of a universal file's arm64 slices, arm64e before the ones it does not know (macOS 27's files carry a third
@@ -164,10 +286,13 @@ s = s.replace(old, """				// Darling's dyld, from Darling's own tree: the root's
 				load(path, CPU_TYPE_ARM64 == header.cputype ? header.cputype : header.cputype, true, NULL, lr);""")
 open(p, 'w').write(s)
 PY
-cd "$D/build" && ninja system_loader mldr darlingserver darling 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
+cd "$D/build" && ninja system_loader system_kernel mldr darlingserver darling 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
 put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }
 put "$D/build/src/external/dyld/dyld" /usr/local/libexec/darling/usr/lib/dyld
+K=$(find "$D/build/src/external/xnu" -name libsystem_kernel.dylib -type f | head -1)
+[ -n "$K" ] && put "$K" /usr/local/libexec/darling/usr/lib/system/libsystem_kernel.dylib
+"$HERE/build-applehost.sh" "$D"
 put "$D/build/src/startup/mldr/mldr" /usr/local/libexec/darling/usr/libexec/darling/mldr
 S=$(find "$D/build/src/external/darlingserver" -maxdepth 2 -name darlingserver -type f | head -1)
 [ -n "$S" ] && put "$S" /usr/local/bin/darlingserver
