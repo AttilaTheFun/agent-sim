@@ -34,9 +34,13 @@ State (2026-11-30, macOS 27.0.1 26A434, in one Nimbus container lease):
   and `log show` (logd's unified log) all work. configd, notifyd, securityd, loginwindow and the like stay up. Two
   faults are left per boot: an assertion in analyticsd and a trap in Spotlight's metadata server.
 - Darling's own programs run beside Apple's (started with `DYLD_ROOT_PATH` naming Darling's tree; mldr loads them
-  above 2^46). Darling's `iokitd` runs this way as a LaunchDaemon and is the host's IOKit: WindowServer finds it,
-  asks for `IOHIDSystem`, which iokitd does not have, and ends.
-- No graphics: WindowServer needs IOKit services (IOHIDSystem first, then a display) that iokitd has yet to offer.
+  above 2^46). Darling's `iokitd` runs this way as a LaunchDaemon and is the host's IOKit; `macos/iokitd` adds the
+  services Apple's programs look for first (IOHIDSystem with its shared event memory, and stand-ins by name for the
+  TimeSync driver). With `IOKITD_TRACE` it says what it is asked: `/tmp/iokitd.err` is the list of what is missing.
+- WindowServer starts and stays up: it opens IOHIDSystem, gets its time-sync manager from clocksyncd, makes its
+  session and looks for displays, of which there are none. loginwindow runs beside it.
+- No graphics yet: no display service (WindowServer looks for DisplayPort transports with an EDID, `IODisplay`,
+  HID services), no GPU.
 
 Seeing what happens: `APPLEHOST_VERBOSE=1` in a process's environment traces it and what it starts (system calls with
 paths, what is written, kevents, sysctl names, faults with a backtrace, abort reasons). A file
