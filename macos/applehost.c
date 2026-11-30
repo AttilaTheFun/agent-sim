@@ -765,6 +765,18 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	}
 	if (verbose && (nr == 520 || nr == 521) && args[4])
 		LOG("applehost[%d]: %s: %s\n", trace_pid, nr == 521 ? "abort_with_payload" : "terminate_with_payload", (const char*) args[4]);
+	if (verbose && !trace_terse && nr == 521)
+	{
+		// what the aborting code was holding: the memory its callee-saved registers point to (written by Linux
+		// itself, which refuses an address that is not memory, where reading it here would fault)
+		for (int r = 19; r <= 28; r++)
+		{
+			LOG("\napplehost:   x%d = 0x%llx:\n", r, mc->x[r]);
+			if (mc->x[r] > 0x10000 && mc->x[r] < KERNEL_SIDE * 2)
+				linux_syscall(log_fd, (long) mc->x[r], 512, 0, 0, 0, 64 /* write */);
+		}
+		LOG("\n");
+	}
 	long ret;
 	switch (nr)
 	{
