@@ -45,8 +45,10 @@ CRYPTEXES=root/System/Volumes/Preboot/Cryptexes
 mkdir -p cxm $CRYPTEXES/OS $CRYPTEXES/App
 apfs-fuse -o allow_other cx-sys.dmg cxm && cp -a cxm/root/. $CRYPTEXES/OS/ && fusermount3 -u cxm
 apfs-fuse -o allow_other cx-app.dmg cxm && cp -a cxm/root/. $CRYPTEXES/App/ && fusermount3 -u cxm
-# (its caches as Apple ships them: the baked one below is the one used)
-rm -rf $CRYPTEXES/OS/System/Library/dyld cx-sys.dmg cx-app.dmg cx-sys cx-app
+# (its caches as Apple ships them: the baked one below is the one mapped; the arm64e one stays where a Mac has it,
+# as the file dyld and the log tools name when asked which file the cache is; the x86_64 ones go)
+find $CRYPTEXES/OS/System/Library/dyld -type f ! -name 'dyld_shared_cache_arm64e*' -delete
+rm -rf cx-sys.dmg cx-app.dmg cx-sys cx-app
 
 # /private/etc and /private/var are the Data volume's, from its template
 cp -a root/System/Library/Templates/Data/. root/
