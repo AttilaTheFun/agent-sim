@@ -949,12 +949,22 @@ private:
 			fprintf(stderr, "iokitd: GPU texture %u at the host: %s\n", reference, taken ? "made" : "refused");
 	}
 
+	// The format the host keeps a texture of the GPU's own in. Apple's extended-range 10-bit formats (550, alpha
+	// in a second plane, which SwiftUI's renderer draws its layers into; 552 to 555) are no formats of the host's:
+	// such a texture is one of 16-bit floats there, which holds the same values and more. Nothing reads its
+	// memory but the GPU, and a pipeline that draws into one is made for the same format (hostRenderPipeline).
+	static uint32_t hostFormat(uint32_t format)
+	{
+		return format == 550 || (format >= 552 && format <= 555) ? 115 /* RGBA16Float */ : format;
+	}
+
 	void hostPrivateTexture(uint32_t reference, const uint8_t* packed)
 	{
 		MetalHost* to = host();
 		if (!to)
 			return;
 		vkmtl::TextureDescription d = described(packed);
+		d.pixelFormat = hostFormat(d.pixelFormat);
 		vkmtl::Writer made;
 		made.u64(m_hostBase | kHostTexture | reference).put(&d, sizeof(d));
 		std::vector<uint8_t> answer;
@@ -1058,7 +1068,7 @@ private:
 			if (!color.valid() || index >= 8)
 				continue;
 			vkmtl::ColorAttachment& c = pipeline.color[index];
-			c.pixelFormat = color.number(1, 0);
+			c.pixelFormat = hostFormat(color.number(1, 0));
 			c.blendingEnabled = color.number(2, 0);
 			c.sourceRGB = color.number(3, 1);
 			c.destinationRGB = color.number(4, 0);
