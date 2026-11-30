@@ -20,6 +20,9 @@
 #include <IOKit/IOCFUnserialize.h>
 #import <Foundation/Foundation.h>
 
+// The service each connection was opened on (IOConnectGetService)
+static std::map<IOObject*, IOService*> gClientServices;
+
 // A connection that takes every call (said to the trace, answered with zeroes and success) and lends one piece of
 // shared memory: enough for a client that only needs the service to be there.
 class AppleUserClient : public IOUserClient
@@ -130,6 +133,7 @@ public:
 	IOReturn newUserClient(uint32_t type, IOUserClient** client) override
 	{
 		*client = makeClient ? makeClient(type) : new AppleUserClient(m_name.c_str(), type, memorySize, initMemory);
+		gClientServices[*client] = this;
 		return kIOReturnSuccess;
 	}
 
@@ -395,6 +399,27 @@ extern "C" kern_return_t is_io_connect_set_notification_port_64(mach_port_t conn
 	if (!display)
 		return KERN_NOT_SUPPORTED;
 	static_cast<ParavirtDisplayClient*>(object)->setNotificationPort(type, port, reference);
+	return KERN_SUCCESS;
+}
+
+// IOConnectGetService: the service a connection was opened on. Without it IOHIDCopyCFTypeParameter asks the HID event
+// system instead, which WindowServer does of itself before it has opened its own, and waits for ever.
+extern "C" kern_return_t is_io_connect_get_service(mach_port_t connection, mach_port_t* service)
+{
+	IOObject* object = IOObject::lookup(connection);
+	auto found = object ? gClientServices.find(object) : gClientServices.end();
+	if (getenv("IOKITD_TRACE"))
+		fprintf(stderr, "iokitd: the service of %s: %s\n", object ? object->className() : "?",
+			found != gClientServices.end() ? found->second->className() : "not known");
+	if (found == gClientServices.end())
+		return KERN_NOT_SUPPORTED;
+	*service = found->second->port();
+	return KERN_SUCCESS;
+}
+
+// IOServiceWaitQuiet: nothing here is still matching
+extern "C" kern_return_t is_io_service_wait_quiet(mach_port_t service, mach_timespec_t wait_time)
+{
 	return KERN_SUCCESS;
 }
 
