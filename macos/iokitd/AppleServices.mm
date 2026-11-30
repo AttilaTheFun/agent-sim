@@ -159,7 +159,21 @@ void registerAppleServices(ServiceRegistry* registry)
 		{ "disk3s1s1", "AppleAPFSSnapshot", false, "System", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0311" },
 		{ "disk3s5", "AppleAPFSVolume", false, "Data", "0A7F9E2C-2E0B-4D52-9E0F-6B9C3B1D0035" },
 	};
-	IORegistryEntry* parent = IORegistryEntry::root();
+	// (above the media, what diskarbitrationd walks up to: the storage device, with what it is and how it is attached,
+	// and its driver)
+	static AppleService* storageDevice = new AppleService("IONVMeBlockStorageDevice", @{
+		@"IOClass": @"IONVMeBlockStorageDevice",
+		@"Protocol Characteristics": @{ @"Physical Interconnect": @"Apple Fabric", @"Physical Interconnect Location": @"Internal" },
+		@"Device Characteristics": @{ @"Product Name": @"APPLE SSD AP0512Z", @"Vendor Name": @"Apple", @"Product Revision Level": @"1", @"Medium Type": @"Solid State" },
+		@"IOUnit": @0,
+	});
+	storageDevice->superclass = "IOBlockStorageDevice";
+	registry->registerService(storageDevice);
+	storageDevice->registerInPlane(kIOServicePlane, "IONVMeBlockStorageDevice", IORegistryEntry::root());
+	static AppleService* storageDriver = new AppleService("IOBlockStorageDriver", @{ @"IOClass": @"IOBlockStorageDriver" });
+	registry->registerService(storageDriver);
+	storageDriver->registerInPlane(kIOServicePlane, "IOBlockStorageDriver", storageDevice);
+	IORegistryEntry* parent = storageDriver;
 	int minor = 0;
 	for (auto& m : media)
 	{
