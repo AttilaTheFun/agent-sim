@@ -469,7 +469,27 @@ public:
 				}
 			}
 		}
-		else if (selector == 5 && arguments->structureInput && arguments->structureInputSize && swaps <= 16)
+		if (selector == 5 && getenv("IOKITD_DUMP_SURFACES"))
+		{
+			// (for looking at what there is to compose: every surface's pixels as they are at this swap, one file
+			// a surface, written over at the next: <directory>/surface-<ID>-f<format>-<width>x<height>-r<bytes a row>.raw)
+			for (auto& entry : gAppleSurfaces)
+			{
+				AppleSurface* surface = entry.second;
+				if (!surface || !surface->pixels || !surface->height)
+					continue;
+				char path[256];
+				snprintf(path, sizeof(path), "%s/surface-%u-f%u-%ux%u-r%u.raw", getenv("IOKITD_DUMP_SURFACES"), surface->id, surface->format,
+					surface->width, surface->height, surface->bytesPerRow);
+				int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+				if (fd >= 0)
+				{
+					write(fd, surface->pixels, (size_t) surface->bytesPerRow * surface->height);
+					close(fd);
+				}
+			}
+		}
+		if (selector == 5 && arguments->structureInput && arguments->structureInputSize && swaps <= 16)
 		{
 			char path[64];
 			snprintf(path, sizeof(path), "/Volumes/SystemRoot/tmp/iomfb-swap-%u.bin", swaps);
