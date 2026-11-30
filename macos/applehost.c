@@ -1838,6 +1838,9 @@ static void backtrace_of_call(long nr, const struct linux_mcontext* mc)
 			const struct linux_mcontext* other = threads[i].in_call;
 			if (!threads[i].tid || !other || other == mc)
 				continue;
+			// (a thread that ended inside its last call left its entry behind, and its stack is gone)
+			if (linux_syscall(linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), threads[i].tid, 0, 0, 0, 0, 131 /* tgkill */) != 0)
+				continue;
 			LOG("applehost: thread %ld is in call %d from 0x%llx (%llx, %llx, %llx), lr 0x%llx\n", threads[i].tid, (int) other->x[16], other->pc - 4,
 				other->x[0], other->x[1], other->x[2], other->x[30] & 0x0000ffffffffffffull);
 			uint64_t fp = other->x[29];
