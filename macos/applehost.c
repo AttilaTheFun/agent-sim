@@ -668,6 +668,115 @@ fail:
 	return 0;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The stack at exec: the program's header, argc, argv, envp and XNU's "apple" strings. mldr built one for Darling's
+// dyld; Apple's dyld and libSystem want the strings XNU gives (libpthread stops at once without ptr_munge).
+
+#define LINUX_NR_getrandom 278
+#define MACH_TRAP_thread_self 27
+static char apple_strings[8][96];
+
+static char* put(char* p, const char* text)
+{
+	while (*text)
+		*p++ = *text++;
+	*p = 0;
+	return p;
+}
+
+static char* put_hex(char* p, uint64_t v)
+{
+	p = put(p, "0x");
+	int digits = 1;
+	for (uint64_t r = v >> 4; r; r >>= 4)
+		digits++;
+	for (int i = digits - 1; i >= 0; i--)
+		*p++ = "0123456789abcdef"[(v >> (i * 4)) & 15];
+	*p = 0;
+	return p;
+}
+
+static bool has_key(const char** apple, const char* key)
+{
+	size_t n = strlen(key);
+	for (; *apple; apple++)
+		if (strncmp(*apple, key, n) == 0 && (*apple)[n] == '=')
+			return true;
+	return false;
+}
+
+// a copy of the stack's vectors below the stack mldr made (its strings stay where they are), with XNU's apple strings
+// added; the new stack pointer
+static uint64_t* exec_stack(uint64_t* sp)
+{
+	long argc = (long) sp[1];
+	const char** argv = (const char**) &sp[2];
+	const char** envp = argv + argc + 1;
+	long envc = 0, applec = 0;
+	while (envp[envc])
+		envc++;
+	const char** apple = envp + envc + 1;
+	while (apple[applec])
+		applec++;
+	const char* added[8];
+	int n = 0;
+	if (!has_key(apple, "ptr_munge"))
+	{
+		uint64_t token = 0;
+		linux_syscall((long) &token, sizeof(token), 0, 0, 0, 0, LINUX_NR_getrandom);
+		put_hex(put(apple_strings[n], "ptr_munge="), token | 1);
+		added[n] = apple_strings[n];
+		n++;
+	}
+	if (!has_key(apple, "th_port"))
+	{
+		long none[9] = { 0 };
+		put_hex(put(apple_strings[n], "th_port="), (uint32_t) mach(MACH_TRAP_thread_self, none));
+		added[n] = apple_strings[n];
+		n++;
+	}
+	if (!has_key(apple, "main_stack"))
+	{
+		// the stack mldr made ends just below the commpage and grows down as far as the stack limit (8 MB by default)
+		uint64_t top = ((uint64_t) sp + 0xffff) & ~0xffffull, size = 8ull << 20;
+		char* p = put_hex(put(apple_strings[n], "main_stack="), top);
+		p = put_hex(put(p, ","), size);
+		p = put_hex(put(p, ","), top);
+		put_hex(put(p, ","), size);
+		added[n] = apple_strings[n];
+		n++;
+	}
+	if (!has_key(apple, "arm64e_abi"))
+	{
+		put(apple_strings[n], "arm64e_abi=os");
+		added[n] = apple_strings[n];
+		n++;
+	}
+	long words = 2 + (argc + 1) + (envc + 1) + (applec + n + 1);
+	uint64_t* to = (uint64_t*) (((uint64_t) sp - (words + 64) * 8) & ~15ull);
+	uint64_t* p = to;
+	*p++ = sp[0];
+	*p++ = sp[1];
+	for (long i = 0; i <= argc; i++)
+		*p++ = (uint64_t) argv[i];
+	for (long i = 0; i <= envc; i++)
+		*p++ = (uint64_t) envp[i];
+	for (long i = 0; i < applec; i++)
+	{
+		if (verbose)
+			LOG("applehost: apple[%ld] %s\n", i, apple[i]);
+		*p++ = (uint64_t) apple[i];
+	}
+	for (int i = 0; i < n; i++)
+	{
+		if (verbose)
+			LOG("applehost: apple[+] %s\n", added[i]);
+		*p++ = (uint64_t) added[i];
+	}
+	*p = 0;
+	return to;
+}
+
 __attribute__((noreturn, naked)) static void enter(uint64_t entry, uint64_t sp, uint64_t tsd)
 {
 	__asm__("msr tpidr_el0, x2\n"
@@ -739,6 +848,5 @@ void darling_apple_host(const struct mach_header_64* program, const char** argv)
 		report_faults();
 	if (verbose)
 		LOG("applehost: Apple's dyld at 0x%llx, entry 0x%llx\n", APPLE_DYLD_BASE, entry);
-	// the stack as mldr built it: the program's header, argc, argv, envp, apple
-	enter(entry, (uint64_t) (argv - 2), t->apple_tsd);
+	enter(entry, (uint64_t) exec_stack((uint64_t*) (argv - 2)), t->apple_tsd);
 }
