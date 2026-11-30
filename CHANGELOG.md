@@ -73,6 +73,8 @@
   for a workqueue thread (Darling made the request wait for a free thread; XNU queues it), holding a lock all its
   workers waited for; `launch` then got no reply. `agent-sim phones up` set it off by launching and closing Settings
   to see that a phone is ready (patches/darling-arm64, xnu).
+- arm64: launches no longer stop being answered after a few apps: a request for a constrained workqueue thread is
+  queued on a native arm64 host too, as x86Sim queues it for the processes it translates (patches/darling-arm64, xnu).
 - arm64: Safari starts. JavaScriptCore reserves memory aligned to 4 GB with `vm_map` and a mask, which darlingserver
   ignored, and stops the program when the address is not aligned (patches/darling-arm64, darlingserver).
 
