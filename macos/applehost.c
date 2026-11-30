@@ -858,6 +858,9 @@ static struct own_sysctl
 	{ "kern.iossupportversion", "27.0", 5 },
 	{ "kern.minimalboot", { 0 }, 4 },
 	{ "kern.osreleasetype", "User", 5 },
+	// (512 and 64, XNU's own: opendirectoryd lets half the first in at once, and with no answer lets none in)
+	{ "kern.wq_max_threads", { 0, 2 }, 4 },
+	{ "kern.wq_max_constrained_threads", { 64 }, 4 },
 	{ "kern.osvariant_status", { 0 }, 8 },
 	{ "kern.serverperfmode", { 0 }, 4 },
 	{ "security.mac.amfi.allow_only_platform_code", { 0 }, 4 },
