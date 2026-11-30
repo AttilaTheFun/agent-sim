@@ -865,6 +865,8 @@ static void answer(struct linux_mcontext* mc, long ret)
 	}
 }
 
+static int event_sockets[8], event_socket_count;
+
 static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 {
 	long nr = (int) mc->x[16];
@@ -1041,6 +1043,29 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = 0;
 		break;
 	}
+	case 97: // socket
+		// A kernel event socket (PF_SYSTEM, SYSPROTO_EVENT: interfaces and addresses that come and go, read by configd,
+		// which carries on without its queue and faults when there is none): one on which nothing ever arrives.
+		if (args[0] == 32 && args[2] == 1)
+		{
+			long unix_datagram[9] = { 1, 2, 0 };
+			ret = bsd(nr, unix_datagram);
+			if (ret >= 0)
+				event_sockets[__atomic_fetch_add(&event_socket_count, 1, __ATOMIC_RELAXED) % 8] = (int) ret;
+		}
+		else
+			ret = bsd(nr, args);
+		break;
+	case 54: // ioctl
+		ret = bsd(nr, args);
+		if (ret < 0 && ((uint64_t) args[1] >> 8 & 0xff) == 'e')
+		{
+			// its filter and the like (SIOCSKEVFILT, SIOCGKEVID...): taken
+			for (int i = 0; i < 8 && i < event_socket_count; i++)
+				if (event_sockets[i] == (int) args[0])
+					ret = 0;
+		}
+		break;
 	case 454: // system_override
 		ret = 0; // launchd, as shutdown begins: system-wide I/O throttling and the like set aside; there is none
 		break;
