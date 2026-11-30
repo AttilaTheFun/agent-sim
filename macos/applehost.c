@@ -730,6 +730,9 @@ static void sigsys(int sig, void* info, void* uc)
 		memcpy(args, &mc->x[0], 9 * sizeof(long));
 		if (verbose)
 			LOG("applehost: mach %d (%lx, %lx, %lx, %lx)\n", -nr, args[0], args[1], args[2], args[3]);
+		if (verbose && -nr == 24 && args[1])
+			LOG("applehost: mach_port_construct: options 0x%x, limit %u, more 0x%llx\n", ((const uint32_t*) args[1])[0], ((const uint32_t*) args[1])[1],
+				((const uint64_t*) args[1])[1]);
 		if (-nr == MACH_TRAP_vm_deallocate || -nr == MACH_TRAP_vm_protect)
 		{
 			// XNU takes any range and acts on the pages it touches (Apple's malloc trims its regions by unaligned
