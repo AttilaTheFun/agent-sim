@@ -554,6 +554,63 @@ static long bsdthread_register(long* args)
 	return features;
 }
 
+// sysctl names of today's XNU that the emulation does not have, which launchd reads (and stops without) or sets at
+// boot. Numbers of our own stand for them: { SYSCTL_OWN, index }.
+#define SYSCTL_OWN 0x7a7a
+static struct own_sysctl
+{
+	const char* name;
+	char value[64];
+	size_t length;
+} own_sysctls[] = {
+	{ "hw.ephemeral_storage", { 0 }, 4 },
+	{ "hw.mempath", { 0 }, 4 },
+	{ "hw.osenvironment", "", 1 },
+	{ "hw.target", "VMA2MACOSAP", 12 },
+	{ "kern.bootobjectspath", "", 1 },
+	{ "kern.bootuuid", "", 1 },
+	{ "kern.dyld_flags", { 0 }, 4 },
+	{ "kern.initproc_spawned", { 0 }, 4 },
+	{ "kern.iossupportversion", "27.0", 5 },
+	{ "kern.minimalboot", { 0 }, 4 },
+	{ "kern.osreleasetype", "User", 5 },
+	{ "kern.osvariant_status", { 0 }, 8 },
+	{ "kern.serverperfmode", { 0 }, 4 },
+	{ "security.mac.amfi.allow_only_platform_code", { 0 }, 4 },
+	{ "security.mac.img4.ignition_blob", { 0 }, 4 },
+	{ "security.mac.lockdown_mode_state", { 0 }, 4 },
+};
+
+static int own_sysctl_index(const char* name, size_t length)
+{
+	for (unsigned i = 0; i < sizeof(own_sysctls) / sizeof(own_sysctls[0]); i++)
+		if (strncmp(own_sysctls[i].name, name, length) == 0 && own_sysctls[i].name[strnlen(name, length)] == 0)
+			return (int) i;
+	return -1;
+}
+
+static long own_sysctl(int index, void* old, size_t* old_length, const void* new, size_t new_length)
+{
+	if (index < 0 || index >= (int) (sizeof(own_sysctls) / sizeof(own_sysctls[0])))
+		return -2; // ENOENT
+	struct own_sysctl* v = &own_sysctls[index];
+	if (old_length)
+	{
+		if (old && *old_length < v->length)
+			return -12; // ENOMEM
+		if (old)
+			memcpy(old, v->value, v->length);
+		*old_length = v->length;
+	}
+	if (new && new_length && new_length <= sizeof(v->value))
+	{
+		memset(v->value, 0, sizeof(v->value));
+		memcpy(v->value, new, new_length);
+		v->length = new_length;
+	}
+	return 0;
+}
+
 struct kevent_qos
 {
 	uint64_t ident;
@@ -686,6 +743,25 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		break;
 	case SYS___sysctl:
+		if (args[0] && args[1] >= 1 && ((const int*) args[0])[0] == SYSCTL_OWN)
+		{
+			ret = own_sysctl(((const int*) args[0])[1], (void*) args[2], (size_t*) args[3], (const void*) args[4], (size_t) args[5]);
+			break;
+		}
+		if (args[1] == 2 && args[0] && ((const int*) args[0])[0] == 0 && ((const int*) args[0])[1] == 3 && args[4])
+		{
+			// a name's numbers: the emulation's, or (a name it does not have) one of ours
+			ret = bsd(nr, args);
+			int index = ret == -2 /* ENOENT */ ? own_sysctl_index((const char*) args[4], (size_t) args[5]) : -1;
+			if (index >= 0 && args[2] && args[3] && *(size_t*) args[3] >= 2 * sizeof(int))
+			{
+				((int*) args[2])[0] = SYSCTL_OWN;
+				((int*) args[2])[1] = index;
+				*(size_t*) args[3] = 2 * sizeof(int);
+				ret = 0;
+			}
+			break;
+		}
 		// kern.osversion: the build of the root's own system (the emulation names the one Darling was made for)
 		if (os_build[0] && args[1] == 2 && args[0] && ((const int*) args[0])[0] == 1 && ((const int*) args[0])[1] == 65)
 		{
