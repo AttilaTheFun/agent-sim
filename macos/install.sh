@@ -417,6 +417,8 @@ PY
 # ... with the services Apple's own programs look for (macos/iokitd), and, with IOKITD_TRACE in its environment, what
 # it is asked: every matching dictionary with how many services matched, and every IOServiceOpen
 cp "$HERE/iokitd/AppleServices.mm" "$D/src/external/iokitd/src/AppleServices.mm"
+# (the routines iokitd does not have say so where its trace goes, not on a stdout nobody reads)
+sed -i 's/printf("STUB called: %s\\n", __FUNCTION__)/fprintf(stderr, "iokitd: stub %s\\n", __FUNCTION__)/' "$D/src/external/iokitd/src/stubs.c" "$D/src/external/iokitd/src/stubs-powermanagement.c"
 python3 - "$D/src/external/iokitd" <<'PY'
 import sys
 d = sys.argv[1]
