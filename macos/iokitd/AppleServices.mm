@@ -582,6 +582,8 @@ public:
 				uint32_t number = ++m_resources;
 				if (number >= kMemoryResourceLimit || !region(kMemoryResources + number, mapped))
 					return kIOReturnNoMemory;
+				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
+				m_resourceInfo[number] = { *(const uint16_t*) (asked + 8), *(const uint16_t*) (asked + 10), size };
 				uint64_t* words = (uint64_t*) out;
 				words[0] = m_resourceCursor;
 				m_resourceCursor += mapped;
@@ -649,6 +651,7 @@ public:
 			const uint8_t* submitted = (const uint8_t*) arguments->structureInput;
 			if (submitted && arguments->structureInputSize >= 0x20)
 			{
+				execute(*(const uint32_t*) submitted);
 				uint64_t now = mach_absolute_time();
 				uint64_t scheduled[5] = { *(const uint64_t*) (submitted + 0x10), now, now, 0, 0 };
 				uint64_t completed[5] = { *(const uint64_t*) (submitted + 0x18), now, now, 0, 0 };
@@ -688,6 +691,88 @@ private:
 	{
 		static uint64_t last = 0x06001d00;
 		return ++last;
+	}
+
+	// What was submitted: the first word of trap 0's bytes numbers the shared command memory (selector 14) that holds
+	// the kernel's commands for it, one after another as a type, a size and that many bytes in all. Type 0x10000
+	// runs pieces of Metal's own commands: a count, then for each the number of the resource (a buffer) they are
+	// in and their length. There: the length again (8 bytes), then commands as a number, a size (with these 8
+	// bytes) and their arguments, as the plugin's encoders wrote them (macos/metal-probe/ops.py lists them).
+	// Done so far, in software: the clear of a render pass's color attachments. Everything else is skipped.
+	void execute(uint32_t commandMemory)
+	{
+		auto found = m_memory.find(kMemoryShared + commandMemory);
+		if (found == m_memory.end())
+			return;
+		const uint8_t* commands = found->second.bytes;
+		size_t size = found->second.size;
+		for (size_t at = 0; at + 8 <= size; )
+		{
+			uint32_t type = *(const uint32_t*) (commands + at), length = *(const uint32_t*) (commands + at + 4);
+			if (type == 0 || length < 8 || at + length > size)
+				break;
+			if (type == 0x10000 && length >= 12)
+			{
+				uint32_t pieces = *(const uint32_t*) (commands + at + 8);
+				for (uint32_t i = 0; i < pieces && 12 + 8 * (i + 1) <= length; i++)
+				{
+					const uint32_t* piece = (const uint32_t*) (commands + at + 12 + 8 * i);
+					run(piece[0], piece[1]);
+				}
+			}
+			at += length;
+		}
+	}
+
+	void run(uint32_t resource, uint32_t length)
+	{
+		auto found = m_memory.find(kMemoryResources + resource);
+		if (found == m_memory.end() || length > found->second.size)
+			return;
+		const uint8_t* stream = found->second.bytes;
+		for (size_t at = 8; at + 8 <= length; )
+		{
+			uint32_t command = *(const uint32_t*) (stream + at), size = *(const uint32_t*) (stream + at + 4);
+			if (size < 8 || at + size > length)
+				break;
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: GPU command 0x%x, %u bytes\n", command, size - 8);
+			if (command == 0x1a && size - 8 >= 584)
+				renderPass(stream + at + 8);
+			at += size;
+		}
+	}
+
+	// A render pass begins (command 0x1a, 584 bytes: MTLRenderPassDescriptor as the plugin packs it). Its eight
+	// color attachments are 0x3c bytes each from +0x4c: the texture's resource number, ..., at +0x14 the load action
+	// (low half; 2 is clear) and the store action (high half), at +0x1c the clear color, four doubles.
+	void renderPass(const uint8_t* descriptor)
+	{
+		for (int i = 0; i < 8; i++)
+		{
+			const uint8_t* attachment = descriptor + 0x4c + i * 0x3c;
+			uint32_t texture = *(const uint32_t*) attachment, actions = *(const uint32_t*) (attachment + 0x14);
+			if (texture == 0 || (actions & 0xffff) != 2)
+				continue;
+			double color[4];
+			memcpy(color, attachment + 0x1c, sizeof(color));
+			auto memory = m_memory.find(kMemoryResources + texture);
+			auto info = m_resourceInfo.find(texture);
+			if (memory == m_memory.end() || info == m_resourceInfo.end())
+				continue;
+			size_t pixels = (size_t) info->second.width * info->second.height;
+			if (pixels == 0 || pixels * 4 > memory->second.size)
+				continue;
+			// (as BGRA, 8 bits each: the only format looked at yet)
+			auto byte = [](double v) -> uint32_t { return v <= 0 ? 0 : v >= 1 ? 255 : (uint32_t) (v * 255 + 0.5); };
+			uint32_t pixel = byte(color[2]) | byte(color[1]) << 8 | byte(color[0]) << 16 | byte(color[3]) << 24;
+			uint32_t* out = (uint32_t*) memory->second.bytes;
+			for (size_t k = 0; k < pixels; k++)
+				out[k] = pixel;
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: GPU clear of resource %u (%u by %u) to %g %g %g %g\n", texture, info->second.width, info->second.height,
+					color[0], color[1], color[2], color[3]);
+		}
 	}
 
 	// The ring of dirty resources (what the program changed in a resource's memory, for the host to take over; the
@@ -775,6 +860,8 @@ private:
 	std::map<uint32_t, SharedMemory> m_memory;
 	std::map<uint64_t, mach_port_t> m_notificationPorts;
 	std::map<uint32_t, uint32_t> m_queueNotifications;
+	struct ResourceInfo { uint16_t width, height; uint64_t size; };
+	std::map<uint32_t, ResourceInfo> m_resourceInfo;
 	uint32_t m_commandQueues = 0, m_notificationQueues = 0, m_resources = 0, m_sharedMemories = 0;
 	uint64_t m_resourceCursor = 0x114000;
 };
