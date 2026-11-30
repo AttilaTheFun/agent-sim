@@ -371,6 +371,46 @@ static void sigsys(int sig, void* info, void* uc)
 	set_tp(t->apple_tsd);
 }
 
+// A fault in Apple's code, said before Darling's own handling of it (APPLEHOST_VERBOSE): where, and how it got there
+static struct linux_sigaction previous_fault[32];
+
+static void fault(int sig, void* info, void* uc)
+{
+	struct linux_mcontext* mc = MCONTEXT(uc);
+	uint64_t tp = get_tp();
+	struct thread_entry* t = thread_entry(linux_syscall(0, 0, 0, 0, 0, 0, LINUX_NR_gettid), false);
+	bool apple = t && tp != t->native_tp;
+	if (apple)
+		set_tp(t->native_tp);
+	LOG("applehost: signal %d at pc 0x%llx (address 0x%llx), lr 0x%llx sp 0x%llx, %s code\n", sig, mc->pc, mc->fault_address,
+		mc->x[30], mc->sp, apple ? "Apple's" : "Darling's");
+	for (int i = 0; i < 30; i += 5)
+		LOG("applehost:   x%d %llx %llx %llx %llx %llx\n", i, mc->x[i], mc->x[i + 1], mc->x[i + 2], mc->x[i + 3], mc->x[i + 4]);
+	uint64_t fp = mc->x[29];
+	for (int i = 0; i < 24 && fp > 0x1000 && !(fp & 7); i++)
+	{
+		const uint64_t* frame = (const uint64_t*) fp;
+		LOG("applehost:   from 0x%llx\n", frame[1] & 0x0000ffffffffffffull);
+		if (frame[0] <= fp)
+			break;
+		fp = frame[0];
+	}
+	// Darling's handler next: the instruction faults again once this one is no longer in the way
+	linux_syscall(sig, (long) &previous_fault[sig], 0, 8, 0, 0, LINUX_NR_rt_sigaction);
+	if (apple)
+		set_tp(tp);
+}
+
+static void report_faults(void)
+{
+	static const int signals[] = { 4, 7, 11, 5, 8 }; // Linux's SIGILL, SIGBUS, SIGSEGV, SIGTRAP, SIGFPE
+	for (unsigned i = 0; i < sizeof(signals) / sizeof(signals[0]); i++)
+	{
+		struct linux_sigaction sa = { .handler = fault, .flags = LINUX_SA_SIGINFO };
+		linux_syscall(signals[i], (long) &sa, (long) &previous_fault[signals[i]], 8, 0, 0, LINUX_NR_rt_sigaction);
+	}
+}
+
 static bool trap_system_calls(void)
 {
 	struct linux_sigaction sa = { .handler = sigsys, .flags = LINUX_SA_SIGINFO };
@@ -695,6 +735,8 @@ void darling_apple_host(const struct mach_header_64* program, const char** argv)
 	t->apple_tsd = (uint64_t) zero_tsd;
 	if (!trap_system_calls())
 		_exit(71);
+	if (verbose)
+		report_faults();
 	if (verbose)
 		LOG("applehost: Apple's dyld at 0x%llx, entry 0x%llx\n", APPLE_DYLD_BASE, entry);
 	// the stack as mldr built it: the program's header, argc, argv, envp, apple
