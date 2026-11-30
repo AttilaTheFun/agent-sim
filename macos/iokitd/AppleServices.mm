@@ -244,6 +244,42 @@ static AppleSurface* displaySurface(void)
 	return gDisplaySurface;
 }
 
+// Memory the kernel would map into the program that asks (the GPU's shared pages and queues): a file here, named in
+// an answer by a word applehost knows (the top 24 bits say so, then 16 bits of which memory, the connection's
+// "client memory" type, and 24 bits of an offset into it). applehost maps the file where the answer goes and writes
+// the address in the word's place (macos/applehost.c, client memory words).
+static const uint64_t kClientMemoryWord = 0x415056ull << 40;
+static inline uint64_t clientMemoryWord(uint32_t type, uint32_t offset = 0)
+{
+	return kClientMemoryWord | ((uint64_t) (type & 0xffff) << 24) | (offset & 0xffffff);
+}
+
+struct SharedMemory
+{
+	int fd = -1;
+	uint8_t* bytes = nullptr;
+	size_t size = 0;
+
+	bool make(size_t length)
+	{
+		static unsigned made;
+		char name[64];
+		snprintf(name, sizeof(name), "/iokitd-gpu-%d-%u", getpid(), ++made);
+		fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+		if (fd < 0)
+			return false;
+		shm_unlink(name);
+		if (ftruncate(fd, length) != 0)
+			return false;
+		void* memory = mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		if (memory == MAP_FAILED)
+			return false;
+		bytes = (uint8_t*) memory;
+		size = length;
+		return true;
+	}
+};
+
 // IOSurfaceRoot as macOS's IOSurface framework speaks to it (iokitd's own IOSurfaceRoot answers Darling's framework:
 // the same selector numbers, other structures). What a Mac's kernel was seen to answer (macOS 27, a virtual Mac):
 //   13  no input; 40 bytes out: the limits (two alignment masks, then the page mask and the largest sizes)
@@ -269,6 +305,17 @@ public:
 		}
 		if (selector == 44)
 			return kIOReturnNotFound;
+		if (selector == 32 && arguments->scalarOutputCount >= 1)
+		{
+			// the graphics comm page (IOSurfaceGetGraphicsCommPageAddress): a page every program shares with the
+			// kernel's graphics drivers. Metal's plugin reads through the address without looking at it.
+			static SharedMemory page;
+			if (!page.bytes && !page.make(0x4000))
+				return kIOReturnNoMemory;
+			gCommPage = &page;
+			arguments->scalarOutput[0] = clientMemoryWord(kCommPageMemory);
+			return kIOReturnSuccess;
+		}
 		AppleSurface* surface = nullptr;
 		if (selector == 0 && arguments->structureInput && arguments->structureInputSize)
 		{
@@ -308,8 +355,18 @@ public:
 		return kIOReturnSuccess;
 	}
 
+	// (client memory types: 1 the graphics comm page; a surface's three pieces are its ID times 4, and up)
+	enum : uint32_t { kCommPageMemory = 1 };
+	static inline SharedMemory* gCommPage = nullptr;
+
 	IOReturn clientMemory(uint32_t type, int* fd, uint64_t* size) override
 	{
+		if (type == kCommPageMemory && gCommPage)
+		{
+			*fd = gCommPage->fd;
+			*size = gCommPage->size;
+			return kIOReturnSuccess;
+		}
 		auto found = gAppleSurfaces.find(type / 4);
 		if (found == gAppleSurfaces.end() || type % 4 > 2 || found->second->fd[type % 4] < 0)
 			return kIOReturnNotFound;
@@ -391,42 +448,6 @@ public:
 			}
 		}
 		return result;
-	}
-};
-
-// Memory the kernel would map into the program that asks (the GPU's shared pages and queues): a file here, named in
-// an answer by a word applehost knows (the top 24 bits say so, then 16 bits of which memory, the connection's
-// "client memory" type, and 24 bits of an offset into it). applehost maps the file where the answer goes and writes
-// the address in the word's place (macos/applehost.c, client memory words).
-static const uint64_t kClientMemoryWord = 0x415056ull << 40;
-static inline uint64_t clientMemoryWord(uint32_t type, uint32_t offset = 0)
-{
-	return kClientMemoryWord | ((uint64_t) (type & 0xffff) << 24) | (offset & 0xffffff);
-}
-
-struct SharedMemory
-{
-	int fd = -1;
-	uint8_t* bytes = nullptr;
-	size_t size = 0;
-
-	bool make(size_t length)
-	{
-		static unsigned made;
-		char name[64];
-		snprintf(name, sizeof(name), "/iokitd-gpu-%d-%u", getpid(), ++made);
-		fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
-		if (fd < 0)
-			return false;
-		shm_unlink(name);
-		if (ftruncate(fd, length) != 0)
-			return false;
-		void* memory = mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-		if (memory == MAP_FAILED)
-			return false;
-		bytes = (uint8_t*) memory;
-		size = length;
-		return true;
 	}
 };
 
