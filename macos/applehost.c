@@ -998,8 +998,9 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = 0; // limits on a coalition's ledger: none kept
 		break;
 	case SYS_coalition_info:
-		// (flavor, &cid, buffer, &size): nothing measured
-		if (args[2] && args[3])
+		// (flavor, &cid, buffer, &size). Resource usage (1): nothing measured, all zero. The others set something
+		// (2 names the coalition, from the buffer: it is the caller's string, not to be written) or ask what is not kept.
+		if (args[0] == 1 && args[2] && args[3])
 			memset((void*) args[2], 0, *(size_t*) args[3]);
 		ret = 0;
 		break;
