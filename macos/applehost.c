@@ -141,6 +141,8 @@ struct thread_entry
 };
 
 static void patch_image_text(const struct mach_header_64* mh, uint64_t slide);
+static bool program_of(int pid, char* path, size_t room);
+static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 
 // The emulation reads the calling thread's QoS from "its TSD" (when a workqueue thread parks), which is Apple's
 // libpthread's to keep, in Apple's TSD: copied into the kernel side's at every crossing. (Not pthread_self: Darling's
@@ -1533,6 +1535,47 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			}
 		}
 		break;
+	case 169: // csops(pid, operation, buffer, size)
+	case 170: // csops_audittoken(pid, operation, buffer, size, token)
+		// A program's entitlements (operation 7, the property list; 16, its DER form): what its code signature
+		// grants it, which the kernel keeps from when it loaded the program. The emulation has none, and servers that
+		// ask about their callers turn them away (WindowServer, loginwindow's session: SecTaskCopyValueForEntitlement).
+		// Read here from the signature in the program's file.
+		if (args[1] == 7 || args[1] == 16)
+		{
+			static uint8_t blob[0x40000];
+			static char taken;
+			char path[1024] = "";
+			long length = 0;
+			while (__atomic_test_and_set(&taken, __ATOMIC_ACQUIRE))
+				;
+			if (program_of(args[0] ? (int) args[0] : (int) getpid(), path, sizeof(path)))
+				length = signature_blob(path, args[1] == 7 ? 0xfade7171u : 0xfade7172u, blob, sizeof(blob));
+			if (verbose)
+				LOG("applehost[%d]: csops %ld of process %ld (%s): %ld bytes of entitlements\n", trace_pid, args[1], args[0], path, length);
+			if (length > 0 && args[2])
+			{
+				if ((uint64_t) args[3] < 8)
+					ret = -34; // ERANGE
+				else if ((uint64_t) length > (uint64_t) args[3])
+				{
+					// (too small: a header that says how long, as XNU answers)
+					uint8_t header[8] = { 0, 0, 0, 0, (uint8_t) (length >> 24), (uint8_t) (length >> 16), (uint8_t) (length >> 8), (uint8_t) length };
+					memcpy((void*) args[2], header, 8);
+					ret = -34;
+				}
+				else
+				{
+					memcpy((void*) args[2], blob, length);
+					ret = 0;
+				}
+				__atomic_clear(&taken, __ATOMIC_RELEASE);
+				break;
+			}
+			__atomic_clear(&taken, __ATOMIC_RELEASE);
+		}
+		ret = bsd(nr, args);
+		break;
 	case 357: // getaudit_addr
 		// The audit session of the process. The emulation has none (session 0), and LaunchServices stops a program
 		// whose session is 0 (WindowServer, as it makes the console session). One session for everything here,
@@ -2263,6 +2306,83 @@ static void patch_image_text(const struct mach_header_64* mh, uint64_t slide)
 		}
 		break;
 	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Code signatures: what a program is entitled to
+
+// the path of a process's program (the first string of its arguments, as ps reads it)
+static bool program_of(int pid, char* path, size_t room)
+{
+	char arguments[2048];
+	int name[3] = { 1 /* CTL_KERN */, 49 /* KERN_PROCARGS2 */, pid };
+	size_t length = sizeof(arguments);
+	long a[9] = { (long) name, 3, (long) arguments, (long) &length, 0, 0 };
+	if (bsd(202 /* sysctl */, a) != 0 || length < 6)
+		return false;
+	arguments[sizeof(arguments) - 1] = 0;
+	strncpy(path, arguments + 4, room - 1);
+	path[room - 1] = 0;
+	return path[0] == '/';
+}
+
+static uint32_t big32(const uint8_t* p)
+{
+	return (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3];
+}
+
+// One blob of the code signature of a program's file (of its arm64e part), by its magic number: its length, with
+// the blob in `out` when it fits; 0 when there is none.
+static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room)
+{
+	static uint8_t commands[0x8000]; // (under the caller's lock)
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return 0;
+	long found = 0;
+	uint64_t base = 0;
+	uint8_t head[1024];
+	if (pread(fd, head, sizeof(head), 0) >= 32 && big32(head) == 0xcafebabe)
+	{
+		uint32_t count = big32(head + 4);
+		for (uint32_t i = 0; i < count && 8 + 20 * (i + 1) <= sizeof(head); i++)
+		{
+			const uint8_t* arch = head + 8 + 20 * i;
+			if (big32(arch) == 0x0100000c && (base == 0 || (big32(arch + 4) & 0xffffff) == 2))
+				base = big32(arch + 8);
+		}
+	}
+	struct mach_header_64 mh;
+	if (pread(fd, &mh, sizeof(mh), base) == sizeof(mh) && mh.magic == MH_MAGIC_64 && mh.sizeofcmds <= sizeof(commands)
+		&& pread(fd, commands, mh.sizeofcmds, base + sizeof(mh)) == (ssize_t) mh.sizeofcmds)
+	{
+		const struct load_command* lc = (const struct load_command*) commands;
+		for (uint32_t i = 0; i < mh.ncmds && (const uint8_t*) lc + 16 <= commands + mh.sizeofcmds; i++,
+			lc = (const struct load_command*) ((const char*) lc + lc->cmdsize))
+		{
+			if (lc->cmd != 0x1d /* LC_CODE_SIGNATURE */ || lc->cmdsize < 16)
+				continue;
+			uint32_t offset = ((const uint32_t*) lc)[2];
+			uint8_t super[12 + 8 * 32];
+			if (pread(fd, super, sizeof(super), base + offset) < 12 || big32(super) != 0xfade0cc0)
+				break;
+			uint32_t blobs = big32(super + 8);
+			for (uint32_t k = 0; k < blobs && k < 32; k++)
+			{
+				uint32_t at = big32(super + 12 + 8 * k + 4);
+				uint8_t header[8];
+				if (pread(fd, header, 8, base + offset + at) != 8 || big32(header) != magic)
+					continue;
+				found = big32(header + 4);
+				if ((size_t) found <= room && pread(fd, out, found, base + offset + at) != found)
+					found = 0;
+				break;
+			}
+			break;
+		}
+	}
+	close(fd);
+	return found;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
