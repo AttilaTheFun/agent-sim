@@ -938,7 +938,7 @@ public:
 					taken = host()->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 					if (taken)
 						m_hostTextures[reference] = true;
-						m_formats[reference] = d.pixelFormat;
+						m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1;
 					auto owner = m_buffers.find(*(const uint32_t*) (asked + 20));
 					if (owner != m_buffers.end())
 						m_bufferTextures[reference] = { owner->second, *(const uint64_t*) (asked + 24), *(const uint64_t*) (asked + 32) * d.height };
@@ -1143,7 +1143,7 @@ private:
 		}
 		if (taken)
 			m_hostTextures[reference] = true;
-			m_formats[reference] = d.pixelFormat;
+			m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1;
 		noteNot(reference, taken, "of the program's memory, refused", d.pixelFormat, d.width, d.height);
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u at the host: %s\n", reference, taken ? "made" : "refused");
@@ -1191,7 +1191,7 @@ private:
 		bool taken = to->call(vkmtl::kTextureNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 		if (taken)
 			m_hostTextures[reference] = true;
-			m_formats[reference] = d.pixelFormat;
+			m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1;
 		noteNot(reference, taken, "the host's own, refused", d.pixelFormat, d.width, d.height);
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u, the host's own (type %u, format %u, usage 0x%llx, %llu by %llu) at the host: %s\n", reference, d.textureType,
@@ -1507,7 +1507,7 @@ private:
 		bool taken = to->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 		if (taken)
 			m_hostTextures[reference] = true;
-			m_formats[reference] = d.pixelFormat;
+			m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1;
 		noteNot(reference, taken, "over a surface, refused", d.pixelFormat, d.width, d.height);
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u is surface %u (%llu by %llu, format %u, usage 0x%llx) at the host: %s\n", reference, surfaceID,
@@ -1607,6 +1607,20 @@ private:
 			depth = 0;
 		if (stencil && !formatHasStencil(m_formats[stencil]))
 			stencil = 0;
+		// (Every attachment of a pass has the same number of samples, at the host as in Metal. Where the depth or
+		// stencil texture has another number than the colors, it is left out and said so: to find out which.)
+		uint32_t colorSamples = 0;
+		for (int i = 0; i < 8 && !colorSamples; i++)
+			if (pass.color[i].texture)
+				colorSamples = m_samples[(uint32_t) pass.color[i].texture];
+		for (uint32_t* attachment : { &depth, &stencil })
+			if (*attachment && colorSamples && m_hostTextures.count(*attachment) && m_samples[*attachment] && m_samples[*attachment] != colorSamples)
+			{
+				if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: GPU pass: %s texture %u has %u samples, the colors %u: left out\n", attachment == &depth ? "depth" : "stencil",
+						*attachment, m_samples[*attachment], colorSamples);
+				*attachment = 0;
+			}
 		if (depth && m_hostTextures.count(depth))
 		{
 			uint32_t actions = *(const uint32_t*) (descriptor + 0x14);
@@ -2267,6 +2281,7 @@ private:
 	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
 	std::map<uint32_t, uint32_t> m_viewOf; // a texture that is a view -> the texture it is a view of
 	std::map<uint32_t, uint32_t> m_formats; // a texture at the host -> its pixel format there
+	std::map<uint32_t, uint32_t> m_samples; // ... and how many samples a pixel of it has
 	std::map<uint32_t, std::string> m_whyNot; // (for the trace) a texture that is not at the host: what became of it
 	std::map<uint32_t, ComputeLimits> m_computeLimits; // a compute pipeline at the host: what it can do
 	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
