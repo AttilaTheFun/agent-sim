@@ -671,6 +671,8 @@ public:
 	void setNotificationPort(uint32_t type, mach_port_t port, uint64_t reference)
 	{
 		m_notificationPorts[reference] = port;
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU client %p: notification port 0x%x for reference %llu (type %u)\n", this, port, (unsigned long long) reference, type);
 	}
 
 	IOReturn clientMemory(uint32_t type, int* fd, uint64_t* size) override
@@ -988,6 +990,8 @@ public:
 			// a command queue's notifications go to a notification queue
 			if (arguments->scalarInputCount >= 2)
 				m_queueNotifications[(uint32_t) in[0]] = (uint32_t) in[1];
+				if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: GPU client %p: queue %u notifies on notification queue %u\n", this, (uint32_t) in[0], (uint32_t) in[1]);
 			break;
 		case kTrapBase + 0:
 		{
@@ -1012,6 +1016,9 @@ public:
 				uint64_t scheduled[5] = { *(const uint64_t*) (submitted + 0x10), now, now, 0, 0 };
 				uint64_t completed[5] = { *(const uint64_t*) (submitted + 0x18), now, now, 0, 0 };
 				uint32_t queue = m_queueNotifications[(uint32_t) in[0]];
+				if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: GPU client %p: queue %u's submission is notified on %u (%s, %s)\n", this, (uint32_t) in[0], queue,
+						m_memory.count(kMemoryNotificationQueues + queue) ? "its memory is there" : "NO MEMORY", m_notificationPorts.count(queue) ? "its port is there" : "NO PORT");
 				notify(queue, scheduled, sizeof(scheduled));
 				notify(queue, completed, sizeof(completed));
 			}
