@@ -216,7 +216,7 @@ if "task_info_in[1];" not in s:
     assert s.count(old) == 1
     open(p, "w").write(s.replace(old, new))
 PY
-# mldr: a program of Apple's macOS (an arm64e slice, in a root with a baked cache) is started as applehost, which
+# mldr: a program for macOS (an arm64e or arm64 slice, in a root with a baked cache) is started as applehost, which
 # serves it. Its DYLD_ variables are hidden from Darling's dyld, which loads applehost from Darling's own tree.
 python3 - "$D/src/startup/mldr/mldr.c" <<'PY'
 import re, sys
@@ -261,7 +261,7 @@ static bool apple_userland_program(const char* path)
 			const uint8_t* a = head + 8 + i * 20;
 			uint32_t type = ((uint32_t)a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3];
 			uint32_t subtype = ((uint32_t)a[4] << 24) | (a[5] << 16) | (a[6] << 8) | a[7];
-			if (type == 0x0100000c && (subtype & 0xffffff) == 2)
+			if (type == 0x0100000c) // (any arm64 slice: see below)
 				arm64e = true;
 		}
 	}
@@ -271,7 +271,9 @@ static bool apple_userland_program(const char* path)
 		memcpy(&type, head + 4, 4);
 		memcpy(&subtype, head + 8, 4);
 		memcpy(&filetype, head + 12, 4);
-		arm64e = type == 0x0100000c && (subtype & 0xffffff) == 2 && filetype == 2 /* MH_EXECUTE */;
+		// (arm64e, the system's own, or plain arm64, what everybody else's programs are: a Mac runs both on the
+		// arm64e cache, with Apple's dyld)
+		arm64e = type == 0x0100000c && filetype == 2 /* MH_EXECUTE */;
 	}
 	if (!arm64e)
 		return false;
@@ -322,6 +324,18 @@ s = s.replace(old, """#ifdef __i386__
 	load(filename, 0, false, argv, &mldr_load_results);
 #endif""", 1)
 open(p, "w").write(s)
+PY
+# (a checkout whose mldr.c was patched before plain arm64 programs were taken too: the same change, in place)
+python3 - "$D/src/startup/mldr/mldr.c" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+a = "			if (type == 0x0100000c && (subtype & 0xffffff) == 2)\n				arm64e = true;"
+b = "		arm64e = type == 0x0100000c && (subtype & 0xffffff) == 2 && filetype == 2 /* MH_EXECUTE */;"
+if a in s or b in s:
+    s = s.replace(a, "			if (type == 0x0100000c)\n				arm64e = true;")
+    s = s.replace(b, "		arm64e = type == 0x0100000c && filetype == 2 /* MH_EXECUTE */;")
+    open(p, "w").write(s)
 PY
 # mldr: of a universal file's arm64 slices, arm64e before the ones it does not know (macOS 27's files carry a third
 # slice, subtype 12, after arm64e; "the last one" took it)
