@@ -1529,7 +1529,9 @@ private:
 	static bool formatHasDepth(uint32_t format) { return format == 250 || format == 252 || format == 255 || format == 260; }
 	static bool formatHasStencil(uint32_t format) { return format == 253 || format == 255 || format == 260 || format == 261 || format == 262; }
 
-	void hostPass(const uint8_t* descriptor, vkmtl::Writer& commands)
+	// (false: nothing of the pass is at the host, and neither the pass nor its draws are given to it. A pass with
+	// no attachment is refused there, and with it every other pass of its command buffer.)
+	bool hostPass(const uint8_t* descriptor, vkmtl::Writer& commands)
 	{
 		vkmtl::Pass pass = {};
 		for (int i = 0; i < 8; i++)
@@ -1659,7 +1661,17 @@ private:
 				snprintf(text + 2 * 0x4c + 1 + 2 * i, 3, "%02x", descriptor[0x4c + 8 * 0x3c + i]);
 			fprintf(stderr, "iokitd: GPU pass: besides the colors: %s\n", text);
 		}
+		bool any = pass.depth.texture || pass.stencil.texture;
+		for (int i = 0; i < 8; i++)
+			any = any || pass.color[i].texture;
+		if (!any)
+		{
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: GPU pass: nothing it draws into is at the host: left out with its draws\n");
+			return false;
+		}
 		commands.command(vkmtl::kCommandRenderPass, &pass, sizeof(pass));
+		return true;
 	}
 
 	void execute(uint32_t commandMemory)
@@ -1879,9 +1891,9 @@ private:
 					inCompute = false;
 					if (inPass)
 						commands.command(vkmtl::kRenderEnd, nullptr, 0), count++;
-					hostPass(stream + at + 8, commands);
-					count++;
-					inPass = true;
+					inPass = hostPass(stream + at + 8, commands);
+					if (inPass)
+						count++;
 				}
 			}
 			else if (to && inPass && command == 0x74 && size - 8 >= 4)
@@ -2040,7 +2052,14 @@ private:
 					// 64-bit numbers each), the destination's origin, then slice and level of each (16 bits each)
 					uint64_t source = texture(*(const uint32_t*) a), destination = texture(*(const uint32_t*) (a + 4));
 					const uint16_t* places = (const uint16_t*) (a + 80);
-					if (source && destination)
+					// (between two formats Metal refuses the copy, and the host with it the whole command buffer)
+					if (source && destination && m_formats[*(const uint32_t*) a] != m_formats[*(const uint32_t*) (a + 4)])
+					{
+						if (getenv("IOKITD_TRACE"))
+							fprintf(stderr, "iokitd: GPU copy from texture %u (format %u) to texture %u (format %u): left out\n", *(const uint32_t*) a,
+								m_formats[*(const uint32_t*) a], *(const uint32_t*) (a + 4), m_formats[*(const uint32_t*) (a + 4)]);
+					}
+					else if (source && destination)
 					{
 						hostUpload(*(const uint32_t*) a);
 						hostUpload(*(const uint32_t*) (a + 4));
@@ -2090,7 +2109,10 @@ private:
 				const uint8_t* a = stream + at + 8;
 				struct { uint32_t primitive, indexCount, indexType, instanceCount; uint64_t indexBuffer, indexOffset; int32_t baseVertex; uint32_t baseInstance; } draw =
 					{ *(const uint16_t*) a, *(const uint16_t*) (a + 8), *(const uint16_t*) (a + 2), 1, hostBufferFor(*(const uint32_t*) (a + 4)), *(const uint16_t*) (a + 10), 0, 0 };
-				commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
+				if (draw.indexType <= 1 && draw.indexBuffer)
+					commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
+				else
+					count--; // (an index type Metal has not, or no index buffer at the host: not a draw the host can make)
 				count++;
 			}
 			else if (to && inPass && command == 0x6 && size - 8 >= 24)
@@ -2099,7 +2121,10 @@ private:
 				const uint8_t* a = stream + at + 8;
 				struct { uint32_t primitive, indexCount, indexType, instanceCount; uint64_t indexBuffer, indexOffset; int32_t baseVertex; uint32_t baseInstance; } draw =
 					{ *(const uint16_t*) a, (uint32_t) *(const uint64_t*) (a + 8), *(const uint16_t*) (a + 2), 1, hostBufferFor(*(const uint32_t*) (a + 4)), *(const uint64_t*) (a + 16), 0, 0 };
-				commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
+				if (draw.indexType <= 1 && draw.indexBuffer)
+					commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
+				else
+					count--; // (an index type Metal has not, or no index buffer at the host: not a draw the host can make)
 				count++;
 			}
 			else if (to && inPass && command == 0x9 && size - 8 >= 14)
@@ -2108,7 +2133,10 @@ private:
 				const uint8_t* a = stream + at + 8;
 				struct { uint32_t primitive, indexCount, indexType, instanceCount; uint64_t indexBuffer, indexOffset; int32_t baseVertex; uint32_t baseInstance; } draw =
 					{ *(const uint16_t*) a, *(const uint16_t*) (a + 8), *(const uint16_t*) (a + 2), *(const uint16_t*) (a + 12), hostBufferFor(*(const uint32_t*) (a + 4)), *(const uint16_t*) (a + 10), 0, 0 };
-				commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
+				if (draw.indexType <= 1 && draw.indexBuffer)
+					commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
+				else
+					count--; // (an index type Metal has not, or no index buffer at the host: not a draw the host can make)
 				count++;
 			}
 			else if (to && inPass && command == 0x8 && size - 8 >= 32)
@@ -2117,7 +2145,10 @@ private:
 				const uint8_t* a = stream + at + 8;
 				struct { uint32_t primitive, indexCount, indexType, instanceCount; uint64_t indexBuffer, indexOffset; int32_t baseVertex; uint32_t baseInstance; } draw =
 					{ *(const uint16_t*) a, (uint32_t) *(const uint64_t*) (a + 8), *(const uint16_t*) (a + 2), (uint32_t) *(const uint64_t*) (a + 24), hostBufferFor(*(const uint32_t*) (a + 4)), *(const uint64_t*) (a + 16), 0, 0 };
-				commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
+				if (draw.indexType <= 1 && draw.indexBuffer)
+					commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
+				else
+					count--; // (an index type Metal has not, or no index buffer at the host: not a draw the host can make)
 				count++;
 			}
 			else if (to && inPass && command == 0x3 && size - 8 >= 8)
