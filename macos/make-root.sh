@@ -2,7 +2,7 @@
 # Makes the root of a macOS container: Apple's system volume and its dyld cache, out of Apple's own restore image,
 # on this machine (they are Apple's: fetched here, never committed or published, like the iOS runtime).
 #   macos/make-root.sh <work directory> [build]          (default build 26A434, macOS 27.0.1)
-# Needs ~90 GB free while it runs (the restore image is deleted when its parts are out) and leaves <work>/root
+# Needs ~50 GB free while it runs (each part of the restore image is deleted once it is in the root) and leaves <work>/root
 # (~30 GB: the system volume, 23 GB, and the baked cache, 6.6 GB). Run as root on arm64 Linux with /dev/fuse.
 set -e
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -23,32 +23,40 @@ command -v apfs-fuse > /dev/null || {
 }
 command -v dscbake > /dev/null || clang -O2 -Wall -o /usr/local/bin/dscbake "$HERE/dscbake.c"
 
-# the restore image (Apple's CDN), its dyld cache (the system cryptex) and its system volume
+# The restore image (Apple's CDN): its system volume, its two cryptexes and its dyld cache, each taken out of the
+# archive where it lies (ipsw reads the zip's parts over HTTP) and deleted once its files are in the root. The whole
+# archive is never kept: with it beside its parts this took ~90 GB, and a container's disk of that size is a burden
+# on Nimbus. (A mac.ipsw already in the work directory is used instead.)
 URL=$(ipsw download ipsw --device $DEVICE --build "$BUILD" --urls | tail -1)
-[ -f mac.ipsw ] || curl -fL -C - -o mac.ipsw "$URL"
-ipsw extract --dyld --dyld-arch arm64e --device $DEVICE mac.ipsw -o cache
-ipsw extract --dmg fs mac.ipsw -o fs
-find fs -name '*.aea' | while read -r f; do ipsw fw aea "$f" -o fs && rm -f "$f"; done
+if [ -f mac.ipsw ]; then SRC=(mac.ipsw); else SRC=(--remote "$URL"); fi
+part() { # part <fs|sys|app> <directory>: that disk image of the restore image, decrypted, as <directory>.dmg
+	ipsw extract --dmg "$1" --device $DEVICE "${SRC[@]}" -o "$2"
+	find "$2" -name '*.aea' | while read -r f; do ipsw fw aea "$f" -o "$2" && rm -f "$f"; done
+	# (apfs-fuse takes no comma in a path, and the directory is named after the device)
+	mv "$(find "$2" -name '*.dmg' | head -1)" "$2.dmg"
+	rm -rf "$2"
+}
+mkdir -p mnt root
+part fs fs
+apfs-fuse -o allow_other fs.dmg mnt && cp -a mnt/root/. root/ && fusermount3 -u mnt
+rm -f fs.dmg
 # the cryptexes (the system's: libraries that are in no cache, such as loginwindow's libLaunchServicesSupport; the
 # applications': Safari), which a Mac mounts under Preboot
-for kind in sys app; do
-	ipsw extract --dmg $kind --device $DEVICE mac.ipsw -o cx-$kind
-	find cx-$kind -name '*.aea' | while read -r f; do ipsw fw aea "$f" -o cx-$kind && rm -f "$f"; done
-	# (apfs-fuse takes no comma in a path, and the directory is named after the device)
-	mv "$(find cx-$kind -name '*.dmg' | head -1)" cx-$kind.dmg
-done
-rm -f mac.ipsw
-mkdir -p mnt && apfs-fuse -o allow_other "$(ls fs/*.dmg | head -1)" mnt
-mkdir -p root && cp -a mnt/root/. root/
-DYLD=$(pwd)/mnt/root/usr/lib/dyld
 CRYPTEXES=root/System/Volumes/Preboot/Cryptexes
-mkdir -p cxm $CRYPTEXES/OS $CRYPTEXES/App
-apfs-fuse -o allow_other cx-sys.dmg cxm && cp -a cxm/root/. $CRYPTEXES/OS/ && fusermount3 -u cxm
-apfs-fuse -o allow_other cx-app.dmg cxm && cp -a cxm/root/. $CRYPTEXES/App/ && fusermount3 -u cxm
+mkdir -p $CRYPTEXES/OS $CRYPTEXES/App
+part sys cx-sys
+apfs-fuse -o allow_other cx-sys.dmg mnt && cp -a mnt/root/. $CRYPTEXES/OS/ && fusermount3 -u mnt
+rm -f cx-sys.dmg
+part app cx-app
+apfs-fuse -o allow_other cx-app.dmg mnt && cp -a mnt/root/. $CRYPTEXES/App/ && fusermount3 -u mnt
+rm -f cx-app.dmg
 # (its caches as Apple ships them: the baked one below is the one mapped; the arm64e one stays where a Mac has it,
 # as the file dyld and the log tools name when asked which file the cache is; the x86_64 ones go)
 find $CRYPTEXES/OS/System/Library/dyld -type f ! -name 'dyld_shared_cache_arm64e*' -delete
-rm -rf cx-sys.dmg cx-app.dmg cx-sys cx-app
+# the dyld cache as files of its own, for dscbake (ipsw takes it out of the system cryptex)
+ipsw extract --dyld --dyld-arch arm64e --device $DEVICE "${SRC[@]}" -o cache
+rm -f mac.ipsw
+DYLD=$(pwd)/root/usr/lib/dyld
 
 # /private/etc and /private/var are the Data volume's, from its template
 cp -a root/System/Library/Templates/Data/. root/
@@ -141,5 +149,4 @@ PLIST
 mkdir -p root/System/Library/dyld
 dscbake "$(ls -d cache/*/ | head -1)" root/System/Library/dyld/baked
 cp "$DYLD" root/System/Library/dyld/baked/dyld
-fusermount3 -u mnt 2> /dev/null || umount mnt || true
 echo "$W/root is ready: macos/run-init.sh $W/root <script>"
