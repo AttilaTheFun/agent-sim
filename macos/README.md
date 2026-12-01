@@ -24,6 +24,91 @@ How a process is put together (`applehost.c` has the long version):
 | `make-user.py` | a local user written into such a root (`make-user.py <root> tester tester --admin --autologin`), logged in at boot where asked |
 | `run-init.sh`, `boot.sh` | a container on that root: a script, or Apple's launchd, as its first process |
 
+## From this branch to a simulator's screenshot
+
+Every step below was done in one Nimbus container lease on 2026-12-01, though not yet run from first to last on a
+fresh lease in this order. Nothing of Apple's leaves the lease: the restore image comes from Apple's CDN, Xcode and
+the simulator runtime from a Nimbus macOS VM.
+
+**1. The lease.** A container of the `ios` image (`ghcr.io/attilathefun/agent-sim-arm64`, the pinned digest), 8
+CPUs, 16 GB of memory and a disk of exactly 120 GB (Nimbus keeps a template for each image and disk size: until its
+fix ships, no other size). The disk ends about 95 GB full. Run everything as root.
+
+**2. Darling and the root** (about 12 minutes, most of it Apple's download):
+
+```sh
+git clone -b macos https://github.com/AttilaTheFun/agent-sim /root/as-macos && cd /root/as-macos
+bash macos/rebuild.sh /root/macos2          # progress in ~/rebuild.log; the root is /root/macos2/root
+rm -rf /root/macos2/fs /root/macos2/cache   # what the root was made from: 22 GB
+python3 macos/make-user.py /root/macos2/root tester tester --admin --autologin
+```
+
+After a change to `macos/`, `bash macos/install.sh` rebuilds what changed (a minute); `build-applehost.sh` alone
+is enough for `applehost.c`.
+
+**3. Boot.** `bash macos/boot.sh /root/macos2/root /sbin/launchd <seconds>` boots Apple's launchd as process 1 and
+ends the container when the seconds are up. One boot at a time. What you want run goes in
+`<root>/private/var/db/agent-sim-run.sh` (run once, as root, by a LaunchDaemon; its output is `/tmp/agent-sim-run.out`
+in the lease, and a path below `/Volumes/SystemRoot` in the container is the lease's own). The desktop is up some
+40 s in; give a script a `sleep 15` first. Without launchd, `bash macos/run-init.sh <root> <script> [seconds]` runs
+a script as the first process (its own prefix: `DPREFIX=/root/.macos-prefix-cli`; stdin is not a terminal, so give
+programs that read it `< /dev/null`). The prefix (`~/.macos-prefix`) is the root's writable layer: delete it for a
+clean system.
+
+**4. Xcode's tools.** Copy Xcode into the root from a Nimbus macOS VM (`xcode_27_2`), as tar streams over a socket
+(a VM reaches a container only through a forwarded port: lease a small second container of the same image and disk
+size with `ports: [9000]` that relays to the first; the VM sends to its gateway, `192.168.64.1`, at the port the
+lease prints):
+
+```sh
+# in the VM, from /
+sudo COPYFILE_DISABLE=1 tar -cf - --exclude Library/Developer/CoreSimulator/Volumes \
+  --exclude Library/Developer/CoreSimulator/Images --exclude Library/Developer/DeveloperDiskImages \
+  Applications/Xcode.app Library/Developer | nc 192.168.64.1 <port>
+sudo COPYFILE_DISABLE=1 tar -cf - Library/Apple | nc 192.168.64.1 <port>
+```
+
+Each stream is unpacked with `tar -x -C /root/macos2/root`. Then, in the container: `xcodebuild -license accept`
+(it writes `/Library/Preferences/com.apple.dt.Xcode.plist` into the prefix, so again after the prefix is deleted)
+and, for runs without launchd, `mkdir -p /var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/{C,T,0}`. With
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`: actool, ibtool for AppKit, momc, clang, swiftc,
+codesign and xcrun work under `run-init.sh`; ibtool for iOS needs step 5 and launchd.
+
+**5. The simulator.** In the VM, `xcrun simctl list runtimes` mounts the runtime; copy it from the cryptex mount
+(the mount below `CoreSimulator/Volumes` comes and goes), 17.5 GB, about 3 minutes:
+
+```sh
+# in the VM
+cd /private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-*/Library/Developer/CoreSimulator/Profiles/Runtimes
+sudo COPYFILE_DISABLE=1 tar -cf - "iOS 27.2.simruntime" | nc 192.168.64.1 <port>
+# in the lease: unpacked into <root>/Library/Developer/CoreSimulator/Profiles/Runtimes, then, once
+python3 macos/bake-sim-cache.py "<root>/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/Caches/com.apple.dyld/"dyld_sim_shared_cache_arm64*
+```
+
+(`bake-sim-cache.py` changes the cache's files, each once, and leaves the others as they are.) Then in the run
+script, as the logged-in user:
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+sleep 15; $DEVELOPER_DIR/usr/bin/xcodebuild -license accept
+U="/bin/launchctl asuser 501 /usr/bin/sudo -u tester -H /usr/bin/env DEVELOPER_DIR=$DEVELOPER_DIR"
+$U $DEVELOPER_DIR/usr/bin/simctl boot "iPhone 17"
+sleep 170                                   # the home screen, on 8 cores without a GPU
+$U $DEVELOPER_DIR/usr/bin/simctl launch booted com.apple.mobilesafari
+sleep 25
+$U $DEVELOPER_DIR/usr/bin/simctl io booted screenshot /Volumes/SystemRoot/tmp/safari.png
+```
+
+with a boot of 300 seconds or more. `simctl boot` answers in about 20 s; the device's first boot shows its
+progress bar for a couple of minutes.
+
+**Known faults** (2026-12-01). In the simulator: glass and blur are flat grey, home-screen icons are placeholders,
+the wallpaper is black, widgets are empty; Settings draws with a white tile over part of it; once, with Settings
+and then Safari launched, CoreSimulator's render server died and the device went down. No input (touches, keys),
+no app install tried, no audio, tvOS and watchOS not tried. On the Mac side: see the state below (the default
+wallpaper, Dock icons, shadows). FSEvents streams register and deliver nothing. `sudo` works; real passwords at a
+login window do not (the user is logged in automatically).
+
 State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
 
 - A logged-in desktop (2026-12-01): with a user made by `make-user.py --autologin`, loginwindow, authd and

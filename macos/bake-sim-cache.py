@@ -23,7 +23,9 @@ def bake(path):
     with open(path, "r+b") as f:
         m = mmap.mmap(f.fileno(), 0)
         if m[:7] != b"dyld_v1":
-            sys.exit(f"{path}: not a dyld cache")
+            m.close()
+            print(f"{path}: not a dyld cache's file, left as it is")  # (its .atlas, its .map, a marker of this script's)
+            return
         offset, count = struct.unpack_from("<II", m, 0x10)
         base = thread = cpu = 0
         for i in range(count):
