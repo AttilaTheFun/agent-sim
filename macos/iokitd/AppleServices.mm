@@ -1051,8 +1051,8 @@ private:
 		if (getenv("IOKITD_TRACE"))
 		{
 			auto second = m_memory.find(kMemoryShared + *(const uint32_t*) (submitted + 4));
-			char text[2 * 96 + 1] = "";
-			for (size_t i = 0; second != m_memory.end() && i < 96 && i < second->second.size; i++)
+			char text[2 * 320 + 1] = "";
+			for (size_t i = 0; second != m_memory.end() && i < 320 && i < second->second.size; i++)
 				snprintf(text + 2 * i, 3, "%02x", second->second.bytes[i]);
 			fprintf(stderr, "iokitd: GPU submit: its second memory, %u (%zu bytes): %s\n", *(const uint32_t*) (submitted + 4),
 				second != m_memory.end() ? second->second.size : (size_t) 0, text);
