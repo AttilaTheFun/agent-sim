@@ -812,6 +812,15 @@ public:
 					// (the first level's size and row: the memory is rounded up to whole pages and holds the other
 					// levels after it, so its size divided by the height is no stride)
 					hostTexture(reference, number, after + 4, levels > 1 ? *(const uint64_t*) (asked + 0x90) : size, *(const uint64_t*) (asked + 0x98));
+					// (the other levels' records, for a texture the host keeps a copy of: each is given its bytes too)
+					auto kept = m_hostUploads.find(reference);
+					if (kept != m_hostUploads.end() && levels > 1)
+						for (size_t level = 1; level < levels && level < 16; level++)
+						{
+							const uint8_t* record = asked + 0x88 + level * 0x24;
+							kept->second.levels.push_back({ *(const uint64_t*) record, *(const uint64_t*) (record + 8), *(const uint64_t*) (record + 16),
+								*(const uint32_t*) (record + 24), *(const uint32_t*) (record + 28), *(const uint32_t*) (record + 32) });
+						}
 					if (getenv("IOKITD_TRACE"))
 						fprintf(stderr, "iokitd: GPU texture %u is resource %u: type %u, format %u, usage 0x%x, %u by %u, %zu level(s)\n", reference, number, after[4] & 0xf,
 							*(const uint16_t*) (after + 5), *(const uint32_t*) (after + 7), *(const uint32_t*) (after + 11), *(const uint32_t*) (after + 15), levels);
@@ -1129,7 +1138,7 @@ private:
 			made.u64(m_hostBase | kHostTexture | reference).put(&d, sizeof(d));
 			taken = host()->call(vkmtl::kTextureNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 			if (taken)
-				m_hostUploads[reference] = { number, d.width, d.height, d.depth, bytes, stride };
+				m_hostUploads[reference] = { number, d.width, d.height, d.depth, bytes, stride, {} };
 		}
 		if (taken)
 			m_hostTextures[reference] = true;
@@ -1234,6 +1243,19 @@ private:
 		replace.u64(m_hostBase | kHostTexture | reference).put(region, sizeof(region)).u32(0).u32(0).u64(perRow).u64(perImage).u64(length);
 		replace.put(memory->second.bytes, length);
 		host()->send(vkmtl::kTextureReplace, replace.bytes);
+		// (the smaller levels, where the program wrote them: what is drawn small is drawn from those)
+		for (size_t i = 0; i < u.levels.size(); i++)
+		{
+			const UploadLevel& l = u.levels[i];
+			if (!l.width || !l.height || !l.stride || l.offset + l.stride * l.height * (l.depth ? l.depth : 1) > memory->second.size)
+				break;
+			uint64_t area[6] = { 0, 0, 0, l.width, l.height, l.depth ? l.depth : 1 };
+			uint64_t image = l.stride * l.height, all = image * area[5];
+			vkmtl::Writer smaller;
+			smaller.u64(m_hostBase | kHostTexture | reference).put(area, sizeof(area)).u32((uint32_t) i + 1).u32(0).u64(l.stride).u64(image).u64(all);
+			smaller.put(memory->second.bytes + l.offset, all);
+			host()->send(vkmtl::kTextureReplace, smaller.bytes);
+		}
 	}
 
 	enum : uint64_t { kHostLibrary = 5ull << 32, kHostFunction = 6ull << 32, kHostPipeline = 7ull << 32 };
@@ -2187,7 +2209,8 @@ private:
 	std::map<uint32_t, uint32_t> m_viewOf; // a texture that is a view -> the texture it is a view of
 	std::map<uint32_t, uint32_t> m_formats; // a texture at the host -> its pixel format there
 	std::map<uint32_t, ComputeLimits> m_computeLimits; // a compute pipeline at the host: what it can do
-	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
+	struct UploadLevel { uint64_t offset, bytes, stride; uint32_t width, height, depth; };
+	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; std::vector<UploadLevel> levels; };
 	std::map<uint32_t, Upload> m_hostUploads;
 	std::map<uint32_t, bool> m_hostDrawn; // a texture with uploads that the host has since drawn or copied into
 	struct BufferTexture { uint32_t resource; uint64_t offset, length; };
