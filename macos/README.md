@@ -83,8 +83,9 @@ State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
   launchd began a reboot some 25 s in, "critical process crashes: runningboardd": the root has to look like an
   APFS volume on a disk that IOKit and DiskArbitration know, with Preboot a volume of its own.)
 - Still failing each boot: Spotlight's `mds` (a fault), `analyticsd` (an assertion), a few daemons that restart
-  (KernelEventAgent, xprotectd, containermanagerd_system, lsd), and the log's messages cannot be composed
-  (`log show` prints "<compose failure>": logd_helper does not harvest the cache's format strings).
+  (KernelEventAgent, xprotectd, containermanagerd_system, lsd), and some that stop on a trap again and again
+  (geod, mobileactivationd, callservicesd, ThumbnailsAgent, identityservicesd, CommCenter). `log show` works from
+  a script inside the system (private data is redacted); it is the best view of what a program thinks is wrong.
 
 Seeing what happens: `APPLEHOST_VERBOSE=1` in a process's environment traces it and what it starts (system calls with
 paths, what is written, kevents, sysctl names, faults with a backtrace, abort reasons). A file
