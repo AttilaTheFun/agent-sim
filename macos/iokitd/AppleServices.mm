@@ -1252,6 +1252,13 @@ private:
 				break;
 			uint64_t area[6] = { 0, 0, 0, l.width, l.height, l.depth ? l.depth : 1 };
 			uint64_t image = l.stride * l.height, all = image * area[5];
+			// (a level the program wrote nothing to is not one it filled: its mipmaps come from the GPU, and zeros
+			// given in their place made everything drawn small black, the whole home screen)
+			bool written = false;
+			for (uint64_t at = 0; at + 8 <= all && !written; at += 8)
+				written = *(const uint64_t*) (memory->second.bytes + l.offset + at) != 0;
+			if (!written)
+				continue;
 			vkmtl::Writer smaller;
 			smaller.u64(m_hostBase | kHostTexture | reference).put(area, sizeof(area)).u32((uint32_t) i + 1).u32(0).u64(l.stride).u64(image).u64(all);
 			smaller.put(memory->second.bytes + l.offset, all);
