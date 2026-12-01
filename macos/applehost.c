@@ -3393,8 +3393,10 @@ static uint64_t slice_offset(int fd)
 		for (uint32_t i = 0; i < count && 8 + 20 * (i + 1) <= sizeof(head); i++)
 		{
 			const uint8_t* arch = head + 8 + 20 * i;
+			if (big32(arch) == 0x0100000c && ((big32(arch + 4) & 0xffffff) == 2 || base == 0))
+				base = big32(arch + 8); // (the arm64e slice, or the first arm64 one of a file without)
 			if (big32(arch) == 0x0100000c && (big32(arch + 4) & 0xffffff) == 2)
-				base = big32(arch + 8);
+				break;
 		}
 	}
 	return base;
@@ -3571,13 +3573,18 @@ static bool map_image(const char* path, uint32_t filetype, uint64_t base, uint64
 		goto fail;
 	if (fat.magic == OSSwapInt32(FAT_MAGIC))
 	{
-		bool found = false;
-		for (uint32_t i = 0; i < OSSwapInt32(fat.nfat_arch) && !found; i++)
+		// (the arm64e slice; of a program that has none, its plain arm64 one: other people's programs are arm64,
+		// and a Mac runs them on the same cache with the same dyld)
+		bool found = false, arm64e = false;
+		for (uint32_t i = 0; i < OSSwapInt32(fat.nfat_arch) && !arm64e; i++)
 		{
 			struct fat_arch arch;
 			if (pread(fd, &arch, sizeof(arch), sizeof(fat) + i * sizeof(arch)) != sizeof(arch))
 				goto fail;
-			if (OSSwapInt32(arch.cputype) == CPU_TYPE_ARM64 && (OSSwapInt32(arch.cpusubtype) & 0xffffff) == CPU_SUBTYPE_ARM64E)
+			if (OSSwapInt32(arch.cputype) != CPU_TYPE_ARM64)
+				continue;
+			arm64e = (OSSwapInt32(arch.cpusubtype) & 0xffffff) == CPU_SUBTYPE_ARM64E;
+			if (arm64e || (!found && filetype == MH_EXECUTE))
 			{
 				slice = OSSwapInt32(arch.offset);
 				found = true;
@@ -3589,7 +3596,7 @@ static bool map_image(const char* path, uint32_t filetype, uint64_t base, uint64
 	static char commands[64 * 1024];
 	struct mach_header_64 mh;
 	if (pread(fd, &mh, sizeof(mh), slice) != sizeof(mh) || mh.magic != MH_MAGIC_64 || mh.filetype != filetype
-		|| mh.cputype != CPU_TYPE_ARM64 || (mh.cpusubtype & 0xffffff) != CPU_SUBTYPE_ARM64E
+		|| mh.cputype != CPU_TYPE_ARM64 || ((mh.cpusubtype & 0xffffff) != CPU_SUBTYPE_ARM64E && filetype != MH_EXECUTE)
 		|| mh.sizeofcmds > sizeof(commands) || pread(fd, commands, mh.sizeofcmds, slice + sizeof(mh)) != mh.sizeofcmds)
 		goto fail;
 	*header = 0;
