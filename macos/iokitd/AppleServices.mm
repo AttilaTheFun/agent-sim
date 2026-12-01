@@ -349,6 +349,8 @@ public:
 				{
 					const AppleSurface* surface = found->second;
 					uint64_t step = (surface->size / 4096) & ~7ull, set = 0;
+					if (step < 8)
+						step = 8;
 					for (uint64_t at = 0; at + 8 <= surface->size; at += step)
 						set += *(const uint64_t*) ((const uint8_t*) surface->pixels + at) != 0;
 					fprintf(stderr, "iokitd: surface %u at its trap %u: %llu of 4096 sampled words set\n", surface->id, selector - 0x10000,
