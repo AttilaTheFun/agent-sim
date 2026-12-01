@@ -2400,6 +2400,14 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		// (Process 1's stderr used to be pointed at the trace around the calls a thread waits in, to catch what the
 		// emulation says before it gives up. A workqueue thread that ends in such a call never came back to close
 		// the descriptor it had saved: one leaked a thread, and launchd died of it at some sixteen thousand.)
+		if (nr == 305 && verbose && (args[6] || args[7]))
+		{
+			// (how long a condition wait with a time took, beside the time it was given)
+			uint64_t before = mach_absolute_time();
+			ret = bsd(nr, args);
+			LOG("applehost:   cvwait of %ld s %ld ns took %llu ns\n", args[6], args[7], (unsigned long long) (mach_absolute_time() - before));
+			break;
+		}
 		ret = bsd(nr, args);
 		break;
 	}
