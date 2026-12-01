@@ -1728,8 +1728,10 @@ private:
 					// word. A resource's commands begin with their length: an entry whose length is not that one is
 					// an old entry over a resource written anew since, and running it cut commands short or ran
 					// another frame's. An old entry whose resource is as it was still runs again.)
-					uint64_t written = 0;
-					memcpy(&written, memory->second.bytes, 8);
+					// (the length is the first 4 bytes; the next 4 are not always 0: 4 in the stream that asks a
+					// compute pipeline's limits, and unanswered, CoreSimulator's render server divides by 0)
+					uint32_t written = 0;
+					memcpy(&written, memory->second.bytes, 4);
 					if (written != piece[1])
 						continue;
 					size_t from = stream.empty() ? 0 : 8;
