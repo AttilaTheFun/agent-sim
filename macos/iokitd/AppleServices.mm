@@ -1538,6 +1538,21 @@ private:
 			uint32_t reference = *(const uint32_t*) attachment, actions = *(const uint32_t*) (attachment + 0x14);
 			if (reference && !m_hostTextures.count(reference) && getenv("IOKITD_TRACE"))
 				fprintf(stderr, "iokitd: GPU pass: color %d is texture %u, which is not at the host (%s)\n", i, reference, whyNot(reference));
+			if (reference && getenv("IOKITD_TRACE"))
+			{
+				// (what else the record says of the attachment, when it says anything: its level and slice, a texture
+				// to resolve into)
+				bool more = false;
+				for (int k = 4; k < 0x14; k++)
+					more = more || attachment[k];
+				if (more || (actions >> 16) >= 2)
+				{
+					char text[2 * 0x1c + 1];
+					for (int k = 0; k < 0x1c; k++)
+						snprintf(text + 2 * k, 3, "%02x", attachment[k]);
+					fprintf(stderr, "iokitd: GPU pass: color %d's record: %s\n", i, text);
+				}
+			}
 			if (reference == 0 || !m_hostTextures.count(reference))
 				continue;
 			if (formatHasDepth(m_formats[reference]) || formatHasStencil(m_formats[reference]))
