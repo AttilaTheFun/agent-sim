@@ -2005,12 +2005,12 @@ private:
 				commands.command(vkmtl::kRenderViewport, stream + at + 8, 48), count++; // six doubles: x, y, width, height, near, far
 			else if (to && inPass && command == 0x75 && size - 8 >= 32)
 				commands.command(vkmtl::kRenderScissor, stream + at + 8, 32), count++; // x, y, width, height
-			else if (to && inPass && command == 0x6b && size - 8 >= 8)
+			else if (to && inPass && command == 0x6b && size - 8 == 8)
 			{
 				uint32_t cull[2] = { *(const uint32_t*) (stream + at + 8), 0 };
 				commands.command(vkmtl::kRenderCull, cull, sizeof(cull)), count++;
 			}
-			else if (to && inPass && command == 0x73 && size - 8 >= 8)
+			else if (to && inPass && command == 0x73 && size - 8 == 8)
 			{
 				uint32_t winding[2] = { *(const uint32_t*) (stream + at + 8), 0 };
 				commands.command(vkmtl::kRenderWinding, winding, sizeof(winding)), count++;
