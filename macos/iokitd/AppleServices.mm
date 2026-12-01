@@ -1911,13 +1911,61 @@ private:
 			else if (to && command >= 0x12c && command <= 0x143)
 			{
 				// A blit encoder's commands (copies between textures and buffers, mipmaps, fills): another encoder,
-				// so the pass before it is over. What they copy is not copied at the host yet; left in a render
-				// pass, the small records that go with them were read as draws (primitives no Metal has).
+				// so the pass before it is over (left in a render pass, the small records that go with them were
+				// read as draws, of primitives no Metal has). Copies from a texture and mipmaps are done at the
+				// host; copies from a buffer and fills are not yet.
 				if (inPass)
 					commands.command(vkmtl::kRenderEnd, nullptr, 0), count++;
 				if (inCompute)
 					commands.command(vkmtl::kComputeEnd, nullptr, 0), count++;
 				inPass = inCompute = false;
+				const uint8_t* a = stream + at + 8;
+				auto texture = [&](uint32_t reference) -> uint64_t { return reference && m_hostTextures.count(reference) ? m_hostBase | kHostTexture | reference : 0; };
+				if (command == 0x12f && size - 8 >= 88)
+				{
+					// copyFromTexture:...toTexture:...: the two textures, the source's origin and the size (three
+					// 64-bit numbers each), the destination's origin, then slice and level of each (16 bits each)
+					uint64_t source = texture(*(const uint32_t*) a), destination = texture(*(const uint32_t*) (a + 4));
+					const uint16_t* places = (const uint16_t*) (a + 80);
+					if (source && destination)
+					{
+						hostUpload(*(const uint32_t*) a);
+						vkmtl::Writer copy;
+						copy.u64(source).u32(places[0]).u32(places[1]).put(a + 8, 48);
+						copy.u64(destination).u32(places[2]).u32(places[3]).put(a + 56, 24);
+						commands.command(vkmtl::kBlitTextureToTexture, copy.bytes.data(), (uint32_t) copy.bytes.size());
+						count++;
+					}
+					else if (getenv("IOKITD_TRACE"))
+						fprintf(stderr, "iokitd: GPU copy from texture %u to texture %u: not both at the host\n", *(const uint32_t*) a, *(const uint32_t*) (a + 4));
+				}
+				else if (command == 0x12e && size - 8 >= 88)
+				{
+					// copyFromTexture:...toBuffer:...: the texture, the buffer, the origin and the size, then where
+					// in the buffer, the bytes a row and an image, the texture's slice and level
+					uint64_t source = texture(*(const uint32_t*) a), destination = hostBufferFor(*(const uint32_t*) (a + 4));
+					const uint16_t* places = (const uint16_t*) (a + 80);
+					if (source && destination)
+					{
+						vkmtl::Writer copy;
+						copy.u64(source).u32(places[0]).u32(places[1]).put(a + 8, 48);
+						copy.u64(destination).put(a + 56, 24);
+						commands.command(vkmtl::kBlitTextureToBuffer, copy.bytes.data(), (uint32_t) copy.bytes.size());
+						count++;
+					}
+					else if (getenv("IOKITD_TRACE"))
+						fprintf(stderr, "iokitd: GPU copy from texture %u to buffer %u: not both at the host\n", *(const uint32_t*) a, *(const uint32_t*) (a + 4));
+				}
+				else if (command == 0x133 && size - 8 >= 4)
+				{
+					uint64_t of = texture(*(const uint32_t*) a); // generateMipmapsForTexture:
+					if (of)
+					{
+						hostUpload(*(const uint32_t*) a);
+						commands.command(vkmtl::kBlitMipmaps, &of, 8);
+						count++;
+					}
+				}
 			}
 			else if (to && inPass && command == 0x7 && size - 8 >= 12)
 			{
