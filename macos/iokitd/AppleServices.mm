@@ -1137,7 +1137,8 @@ private:
 			vkmtl::Writer made;
 			made.u64(m_hostBase | kHostTexture | reference).put(&d, sizeof(d));
 			taken = host()->call(vkmtl::kTextureNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
-			if (taken)
+			// (a depth or stencil texture is never given bytes: nothing copies into one, and the program has none)
+			if (taken && !formatHasDepth(d.pixelFormat) && !formatHasStencil(d.pixelFormat))
 				m_hostUploads[reference] = { number, d.width, d.height, d.depth, bytes, stride, {} };
 		}
 		if (taken)
