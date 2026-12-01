@@ -928,6 +928,8 @@ public:
 				uint32_t length = *(const uint32_t*) (asked + 16);
 				if (operation == 0xe && 20 + (uint64_t) length <= arguments->structureInputSize)
 					hostRenderPipeline(reference, asked + 20, length);
+				else if (operation == 0xb && 20 + (uint64_t) length <= arguments->structureInputSize)
+					hostComputePipeline(reference, asked + 20, length);
 				else if (operation == 3 && arguments->structureInputSize >= 0x20)
 					hostSampler(reference, *(const uint64_t*) (asked + 0x10), *(const float*) (asked + 0x18), *(const float*) (asked + 0x1c));
 				else if (operation == 4 && arguments->structureInputSize >= 0x2c)
@@ -1208,6 +1210,33 @@ private:
 			m_hostFunctions[reference] = true;
 	}
 
+	// A compute pipeline (operation 0xb): packed as a render pipeline is; its function is property 0. The host says
+	// what the pipeline can do, which the plugin asks for next (command 0x1c2).
+	struct ComputeLimits { uint64_t staticThreadgroupMemory, maxThreads, executionWidth; };
+	void hostComputePipeline(uint32_t reference, const uint8_t* packed, uint32_t length)
+	{
+		MetalHost* to = host();
+		if (!to)
+			return;
+		PropertyList described;
+		described.start = packed;
+		described.size = length;
+		uint32_t function = described.number(0, 0);
+		vkmtl::Writer made;
+		made.u64(m_hostBase | kHostPipeline | reference).u64(function ? m_hostBase | kHostFunction | function : 0).u32(0).u32(0);
+		std::vector<uint8_t> answer;
+		bool taken = function && m_hostFunctions.count(function) && to->call(vkmtl::kComputePipelineNew, made.bytes, &answer)
+			&& answer.size() >= 16 && *(const int32_t*) answer.data() == 0;
+		if (taken)
+		{
+			const uint32_t* said = (const uint32_t*) (answer.data() + 4);
+			m_computeLimits[reference] = { said[2], said[1], said[0] };
+		}
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU compute pipeline %u (function %u) at the host: %s\n", reference, function,
+				taken ? "made" : function ? "refused" : "no function");
+	}
+
 	void hostRenderPipeline(uint32_t reference, const uint8_t* packed, uint32_t length)
 	{
 		MetalHost* to = host();
@@ -1480,7 +1509,7 @@ private:
 		MetalHost* to = host();
 		vkmtl::Writer commands;
 		uint32_t count = 0;
-		bool inPass = false;
+		bool inPass = false, inCompute = false;
 		bool boundHere[2][32] = {};
 		memset(m_lastBuffer, 0, sizeof(m_lastBuffer)); // (what is bound lasts as long as the stream of commands)
 		for (size_t at = 8; at + 8 <= length; )
@@ -1502,7 +1531,7 @@ private:
 				// pipeline when the commands are done: the static threadgroup memory's length, the most threads a
 				// threadgroup has, the thread execution width (8 bytes each), and a flag. Left unanswered they were
 				// all 0, and CoreSimulator's render server divides by the width (a trap, and the simulated device
-				// shut down). No compute pass runs at the host yet; the numbers are what Apple's GPUs say.
+				// shut down). The host's numbers, or with no pipeline at the host what Apple's GPUs say.
 				uint32_t buffer = *(const uint32_t*) (stream + at + 12);
 				uint64_t offset = *(const uint64_t*) (stream + at + 16);
 				auto known = m_buffers.find(buffer);
@@ -1511,6 +1540,9 @@ private:
 				if (answered)
 				{
 					uint64_t info[3] = { 0, 1024, 32 };
+					auto limits = m_computeLimits.find(*(const uint32_t*) (stream + at + 8));
+					if (limits != m_computeLimits.end() && limits->second.executionWidth)
+						info[0] = limits->second.staticThreadgroupMemory, info[1] = limits->second.maxThreads, info[2] = limits->second.executionWidth;
 					memcpy(memory->second.bytes + offset, info, sizeof(info));
 					memset(memory->second.bytes + offset + 24, 0, 4);
 				}
@@ -1529,7 +1561,107 @@ private:
 					continue;
 				}
 			}
-			if (command == 0x1a && size - 8 >= 584)
+			// A compute pass: 0xdb starts one (its dispatch type); it has no end of its own, another pass or the end of
+			// the commands is its end. In it: 0xd0 the pipeline; 0xce textures, 0xcc samplers and 0xcb buffers (the
+			// first index, how many, then for each a reference, a buffer's with its offset: setBytes is a buffer of the
+			// plugin's too); 0xcf a buffer's offset alone; 0xd3 a threadgroup memory's length; 0xc8 and 0xca the
+			// dispatch, by threadgroups or by threads (the grid's three sizes, then a threadgroup's); 0xd7 a barrier.
+			if (to && command == 0xdb && size - 8 >= 4)
+			{
+				if (inPass)
+					commands.command(vkmtl::kRenderEnd, nullptr, 0), count++;
+				if (inCompute)
+					commands.command(vkmtl::kComputeEnd, nullptr, 0), count++;
+				inPass = false;
+				inCompute = true;
+				uint32_t type = *(const uint32_t*) (stream + at + 8);
+				commands.command(vkmtl::kComputeBegin, &type, 4);
+				count++;
+			}
+			else if (to && inCompute && command == 0xd0 && size - 8 >= 4)
+			{
+				uint64_t pipeline = m_hostBase | kHostPipeline | *(const uint32_t*) (stream + at + 8);
+				commands.command(vkmtl::kComputePipeline, &pipeline, 8);
+				count++;
+			}
+			else if (to && inCompute && command == 0xce && size - 8 >= 8)
+			{
+				const uint8_t* a = stream + at + 8;
+				uint32_t first = *(const uint32_t*) a, many = *(const uint32_t*) (a + 4);
+				for (uint32_t i = 0; i < many && 8 + 4 * (i + 1) <= size - 8; i++)
+				{
+					uint32_t reference = *(const uint32_t*) (a + 8 + 4 * i);
+					hostUpload(reference);
+					struct __attribute__((packed)) { uint64_t texture; uint32_t index; } bind =
+						{ reference && m_hostTextures.count(reference) ? m_hostBase | kHostTexture | reference : 0, first + i };
+					if (getenv("IOKITD_TRACE") && reference && !bind.texture)
+						fprintf(stderr, "iokitd: GPU compute texture %u (not at the host)\n", reference);
+					commands.command(vkmtl::kComputeTexture, &bind, sizeof(bind));
+					count++;
+				}
+			}
+			else if (to && inCompute && command == 0xcc && size - 8 >= 8)
+			{
+				const uint8_t* a = stream + at + 8;
+				uint32_t first = *(const uint32_t*) a, many = *(const uint32_t*) (a + 4);
+				for (uint32_t i = 0; i < many && 8 + 4 * (i + 1) <= size - 8; i++)
+				{
+					uint32_t reference = *(const uint32_t*) (a + 8 + 4 * i);
+					struct __attribute__((packed)) { uint64_t sampler; uint32_t index, hasLod; float lodMin, lodMax; } bind =
+						{ reference ? m_hostBase | kHostSampler | reference : 0, first + i, 0, 0, 0 };
+					commands.command(vkmtl::kComputeSampler, &bind, sizeof(bind));
+					count++;
+				}
+			}
+			else if (to && inCompute && command == 0xcb && size - 8 >= 8)
+			{
+				const uint8_t* a = stream + at + 8;
+				uint32_t first = *(const uint32_t*) a, many = *(const uint32_t*) (a + 4);
+				for (uint32_t i = 0; i < many && 8 + 12 * (i + 1) <= size - 8; i++)
+				{
+					struct __attribute__((packed)) { uint64_t buffer, offset; uint32_t index; } bind = { hostBufferFor(*(const uint32_t*) (a + 8 + 12 * i)), 0, first + i };
+					memcpy(&bind.offset, a + 8 + 12 * i + 4, 8);
+					commands.command(vkmtl::kComputeBuffer, &bind, sizeof(bind));
+					count++;
+				}
+			}
+			else if (to && inCompute && command == 0xcf && size - 8 >= 12)
+			{
+				const uint8_t* a = stream + at + 8;
+				struct __attribute__((packed)) { uint64_t offset; uint32_t index; } moved = { 0, *(const uint32_t*) a };
+				memcpy(&moved.offset, a + 4, 8);
+				commands.command(vkmtl::kComputeBufferOffset, &moved, sizeof(moved));
+				count++;
+			}
+			else if (to && inCompute && command == 0xd3 && size - 8 >= 12)
+			{
+				// (the length, then the index: as the host takes them; the plugin's order is the index first if its
+				// first word is small and the second a multiple of 16)
+				const uint32_t* a = (const uint32_t*) (stream + at + 8);
+				uint32_t pair[2] = { a[0], a[1] };
+				if (a[0] < 32 && a[1] >= 16)
+					pair[0] = a[1], pair[1] = a[0];
+				commands.command(vkmtl::kComputeThreadgroupMemory, pair, sizeof(pair));
+				count++;
+			}
+			else if (to && inCompute && (command == 0xc8 || command == 0xca) && size - 8 >= 48)
+			{
+				struct { uint32_t kind, unused; uint64_t sizes[6]; } dispatch = { command == 0xc8, 0, {} };
+				memcpy(dispatch.sizes, stream + at + 8, 48);
+				commands.command(vkmtl::kComputeDispatch, &dispatch, sizeof(dispatch));
+				count++;
+				if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: GPU compute dispatch by %s: %llu x %llu x %llu, a threadgroup %llu x %llu x %llu\n", command == 0xc8 ? "threadgroups" : "threads",
+						(unsigned long long) dispatch.sizes[0], (unsigned long long) dispatch.sizes[1], (unsigned long long) dispatch.sizes[2],
+						(unsigned long long) dispatch.sizes[3], (unsigned long long) dispatch.sizes[4], (unsigned long long) dispatch.sizes[5]);
+			}
+			else if (to && inCompute && command == 0xd7 && size - 8 >= 4)
+			{
+				uint64_t scope = *(const uint32_t*) (stream + at + 8);
+				commands.command(vkmtl::kComputeBarrier, &scope, 8);
+				count++;
+			}
+			else if (command == 0x1a && size - 8 >= 584)
 			{
 				// (a pass starts with nothing bound: a buffer bound before is bound again when only its offset is set)
 				memset(boundHere, 0, sizeof(boundHere));
@@ -1537,6 +1669,9 @@ private:
 					renderPass(stream + at + 8);
 				else
 				{
+					if (inCompute)
+						commands.command(vkmtl::kComputeEnd, nullptr, 0), count++;
+					inCompute = false;
 					if (inPass)
 						commands.command(vkmtl::kRenderEnd, nullptr, 0), count++;
 					hostPass(stream + at + 8, commands);
@@ -1728,6 +1863,8 @@ private:
 			return;
 		if (inPass)
 			commands.command(vkmtl::kRenderEnd, nullptr, 0), count++;
+		if (inCompute)
+			commands.command(vkmtl::kComputeEnd, nullptr, 0), count++;
 		uint64_t commandBuffer = m_hostBase | kHostCommandBuffer | ++m_hostCommandBuffers;
 		vkmtl::Writer commit;
 		commit.u64(m_hostBase | kHostQueue).u64(commandBuffer).u32(count).u32(0).put(commands.bytes.data(), commands.bytes.size());
@@ -1863,6 +2000,7 @@ private:
 	uint64_t m_hostBase = 0, m_hostCommandBuffers = 0;
 	std::map<uint32_t, bool> m_hostBuffers, m_hostTextures, m_hostFunctions, m_hostPipelines, m_hostSurfaces;
 	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
+	std::map<uint32_t, ComputeLimits> m_computeLimits; // a compute pipeline at the host: what it can do
 	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
 	std::map<uint32_t, Upload> m_hostUploads;
 	struct BufferTexture { uint32_t resource; uint64_t offset, length; };

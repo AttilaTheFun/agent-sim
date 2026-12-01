@@ -29,6 +29,12 @@ enum : uint32_t
 	kCommandRenderPass = 7, kRenderPipeline = 30, kRenderBuffer = 31, kRenderBytes = 32, kRenderTexture = 33, kRenderSampler = 34,
 	kRenderBufferOffset = 35, kRenderViewport = 36, kRenderScissor = 37, kRenderCull = 38, kRenderWinding = 39, kRenderDraw = 46,
 	kRenderDrawIndexed = 47, kRenderEnd = 48, kRenderDepthStencil = 44,
+	// a compute pipeline (what is asked: its ID, its function's, the most threads of a threadgroup or 0, whether a
+	// threadgroup is a multiple of the execution width; answered: a status, then the execution width, the most threads
+	// of a threadgroup and the static threadgroup memory's length), and a compute pass's commands
+	kComputePipelineNew = 17,
+	kComputeBegin = 10, kComputePipeline = 11, kComputeBuffer = 12, kComputeBytes = 13, kComputeTexture = 14, kComputeSampler = 15,
+	kComputeThreadgroupMemory = 16, kComputeDispatch = 17, kComputeBarrier = 18, kComputeEnd = 20, kComputeBufferOffset = 21,
 };
 
 struct Header { uint32_t operation, size; uint64_t sequence; };
