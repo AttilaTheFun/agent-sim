@@ -1509,7 +1509,7 @@ private:
 		MetalHost* to = host();
 		vkmtl::Writer commands;
 		uint32_t count = 0;
-		bool inPass = false, inCompute = false;
+		bool inPass = false, inCompute = false, imageblocks = false;
 		bool boundHere[2][32] = {};
 		memset(m_lastBuffer, 0, sizeof(m_lastBuffer)); // (what is bound lasts as long as the stream of commands)
 		for (size_t at = 8; at + 8 <= length; )
@@ -1574,6 +1574,7 @@ private:
 					commands.command(vkmtl::kComputeEnd, nullptr, 0), count++;
 				inPass = false;
 				inCompute = true;
+				imageblocks = false;
 				uint32_t type = *(const uint32_t*) (stream + at + 8);
 				commands.command(vkmtl::kComputeBegin, &type, 4);
 				count++;
@@ -1583,6 +1584,7 @@ private:
 				uint64_t pipeline = m_hostBase | kHostPipeline | *(const uint32_t*) (stream + at + 8);
 				commands.command(vkmtl::kComputePipeline, &pipeline, 8);
 				count++;
+				imageblocks = false;
 			}
 			else if (to && inCompute && command == 0xce && size - 8 >= 8)
 			{
@@ -1644,12 +1646,27 @@ private:
 				commands.command(vkmtl::kComputeThreadgroupMemory, pair, sizeof(pair));
 				count++;
 			}
+			else if (to && inCompute && command == 0xd8 && size - 8 >= 8)
+			{
+				// (setImageblockWidth:height: the kernel keeps its data in imageblocks, memory of Apple's tile-based
+				// GPUs alone. The host has none: its dispatches of this pipeline are left out; run there, one wrote
+				// past its memory and the host stopped.)
+				imageblocks = true;
+			}
 			else if (to && inCompute && (command == 0xc8 || command == 0xca) && size - 8 >= 48)
 			{
 				struct { uint32_t kind, unused; uint64_t sizes[6]; } dispatch = { command == 0xc8, 0, {} };
 				memcpy(dispatch.sizes, stream + at + 8, 48);
-				commands.command(vkmtl::kComputeDispatch, &dispatch, sizeof(dispatch));
-				count++;
+				bool empty = false;
+				for (int i = 0; i < 6; i++)
+					empty = empty || dispatch.sizes[i] == 0;
+				if (!imageblocks && !empty)
+				{
+					commands.command(vkmtl::kComputeDispatch, &dispatch, sizeof(dispatch));
+					count++;
+				}
+				else if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: GPU compute dispatch left out (%s)\n", imageblocks ? "imageblocks" : "an empty size");
 				if (getenv("IOKITD_TRACE"))
 					fprintf(stderr, "iokitd: GPU compute dispatch by %s: %llu x %llu x %llu, a threadgroup %llu x %llu x %llu\n", command == 0xc8 ? "threadgroups" : "threads",
 						(unsigned long long) dispatch.sizes[0], (unsigned long long) dispatch.sizes[1], (unsigned long long) dispatch.sizes[2],
