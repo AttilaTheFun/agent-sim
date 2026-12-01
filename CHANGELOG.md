@@ -77,6 +77,10 @@
   queued on a native arm64 host too, as x86Sim queues it for the processes it translates (patches/darling-arm64, xnu).
 - arm64: Safari starts. JavaScriptCore reserves memory aligned to 4 GB with `vm_map` and a mask, which darlingserver
   ignored, and stops the program when the address is not aligned (patches/darling-arm64, darlingserver).
+- arm64: a `WKWebView` in an app draws its page. WebKit's WebContent process reserves more address space than the
+  machine has memory when it starts and stops when that fails; Linux's default overcommit heuristic refused the
+  mapping, so the web view stayed empty (Isomer's Storybook WebView story). Anonymous memory is now mapped without
+  commit accounting, as XNU maps it, whatever `vm.overcommit_memory` is (patches/darling-arm64, xnu).
 
 ## 0.1.0
 
