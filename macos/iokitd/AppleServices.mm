@@ -1698,8 +1698,8 @@ private:
 			uint32_t type = *(const uint32_t*) (commands + at), length = *(const uint32_t*) (commands + at + 4);
 			if (getenv("IOKITD_TRACE"))
 			{
-				char text[2 * 48 + 1] = "";
-				for (size_t i = 0; i < 48 && at + i < size; i++)
+				char text[2 * 176 + 1] = "";
+				for (size_t i = 0; i < (at ? 48 : 176) && at + i < size; i++)
 					snprintf(text + 2 * i, 3, "%02x", commands[at + i]);
 				fprintf(stderr, "iokitd: GPU command memory %u (%zu bytes) at %zu: %s\n", commandMemory, size, at, text);
 			}
@@ -1707,8 +1707,6 @@ private:
 				break;
 			if (type == 0x10000 && length >= 12)
 			{
-				if (commandBuffers-- == 0)
-					break;
 				// A command buffer's commands, in pieces: each a resource and how much of it is written. They are one
 				// stream: a command that does not fit the end of a piece goes on in the next, after that piece's own
 				// 8 bytes. Read piece by piece, every piece but the first began somewhere inside a command, and what
