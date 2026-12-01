@@ -1495,6 +1495,29 @@ private:
 					snprintf(text + 2 * i, 3, "%02x", stream[at + 8 + i]);
 				fprintf(stderr, "iokitd: GPU command 0x%x, %u bytes: %s\n", command, size - 8, text);
 			}
+			if (command == 0x1c2 && size - 8 >= 16)
+			{
+				// What a compute pipeline can do, asked of the host once the pipeline is made: the pipeline's
+				// reference, a buffer's and where in it the answer goes, 28 bytes that the plugin copies into the
+				// pipeline when the commands are done: the static threadgroup memory's length, the most threads a
+				// threadgroup has, the thread execution width (8 bytes each), and a flag. Left unanswered they were
+				// all 0, and CoreSimulator's render server divides by the width (a trap, and the simulated device
+				// shut down). No compute pass runs at the host yet; the numbers are what Apple's GPUs say.
+				uint32_t buffer = *(const uint32_t*) (stream + at + 12);
+				uint64_t offset = *(const uint64_t*) (stream + at + 16);
+				auto known = m_buffers.find(buffer);
+				auto memory = m_memory.find(kMemoryResources + (known != m_buffers.end() ? known->second : buffer));
+				bool answered = memory != m_memory.end() && offset + 28 <= memory->second.size;
+				if (answered)
+				{
+					uint64_t info[3] = { 0, 1024, 32 };
+					memcpy(memory->second.bytes + offset, info, sizeof(info));
+					memset(memory->second.bytes + offset + 24, 0, 4);
+				}
+				if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: GPU compute pipeline %u's limits, into buffer %u at %llu: %s\n", *(const uint32_t*) (stream + at + 8),
+						buffer, (unsigned long long) offset, answered ? "answered" : "no such buffer");
+			}
 			// Command 0 that is not a draw's 20 bytes is a group: two words, then commands of the usual form, which
 			// are read as they come.
 			if (command == 0 && size - 8 != 20 && size - 8 >= 16)
