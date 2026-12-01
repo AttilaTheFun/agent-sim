@@ -1567,6 +1567,24 @@ private:
 			hostDrawnInto(reference);
 			pass.color[i].loadAction = actions & 0xffff;
 			pass.color[i].storeAction = actions >> 16;
+			// (After the texture: the texture a multisampled one is resolved into, then the level and the slice drawn
+			// into, 16 bits each. Icons are drawn with multisampling and resolved (IconRendering), blurs level by
+			// level: without these the host refused the first and drew every level of the second into level 0.)
+			uint32_t resolve = *(const uint32_t*) (attachment + 4);
+			pass.color[i].level = *(const uint16_t*) (attachment + 8);
+			pass.color[i].slice = *(const uint16_t*) (attachment + 10);
+			if (resolve && m_hostTextures.count(resolve))
+			{
+				pass.color[i].resolveTexture = m_hostBase | kHostTexture | resolve;
+				hostDrawnInto(resolve);
+			}
+			else if (pass.color[i].storeAction == 2 || pass.color[i].storeAction == 3)
+			{
+				// (nothing to resolve into at the host: stored as it is, or not at all)
+				pass.color[i].storeAction = pass.color[i].storeAction == 3 ? 1 : 0;
+				if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: GPU pass: color %d resolves into texture %u, which is not at the host (%s)\n", i, resolve, whyNot(resolve));
+			}
 			memcpy(pass.color[i].clear, attachment + 0x1c, sizeof(pass.color[i].clear));
 			if (getenv("IOKITD_TRACE"))
 				fprintf(stderr, "iokitd: GPU pass: color %d is texture %u, load %u, store %u, clear %.3f %.3f %.3f %.3f\n", i, reference, actions & 0xffff,
@@ -1590,6 +1608,10 @@ private:
 			pass.depth.texture = m_hostBase | kHostTexture | depth;
 			pass.depth.loadAction = actions & 0xffff;
 			pass.depth.storeAction = actions >> 16;
+			pass.depth.level = *(const uint16_t*) (descriptor + 8);
+			pass.depth.slice = *(const uint16_t*) (descriptor + 10);
+			if (pass.depth.storeAction == 2 || pass.depth.storeAction == 3)
+				pass.depth.storeAction = pass.depth.storeAction == 3 ? 1 : 0; // (no depth is resolved here)
 			memcpy(&pass.depth.clear[0], descriptor + 0x1c, 8);
 		}
 		if (stencil && m_hostTextures.count(stencil))
@@ -1598,6 +1620,10 @@ private:
 			pass.stencil.texture = m_hostBase | kHostTexture | stencil;
 			pass.stencil.loadAction = actions & 0xffff;
 			pass.stencil.storeAction = actions >> 16;
+			pass.stencil.level = *(const uint16_t*) (descriptor + 0x28 + 8);
+			pass.stencil.slice = *(const uint16_t*) (descriptor + 0x28 + 10);
+			if (pass.stencil.storeAction == 2 || pass.stencil.storeAction == 3)
+				pass.stencil.storeAction = pass.stencil.storeAction == 3 ? 1 : 0;
 			pass.stencil.clear[0] = *(const uint32_t*) (descriptor + 0x44);
 		}
 		if (getenv("IOKITD_TRACE") && (depth || stencil))
