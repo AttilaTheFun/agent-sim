@@ -102,9 +102,8 @@ $U $DEVELOPER_DIR/usr/bin/simctl io booted screenshot /Volumes/SystemRoot/tmp/sa
 with a boot of 300 seconds or more, 400 for a device's first boot (it shows its progress bar for some minutes;
 later boots reach the home screen in about three). `simctl boot` answers in about 20 s.
 
-**Known faults** (2026-12-01). In the simulator: glass and blur are flat grey, home-screen icons are placeholders,
-the wallpaper is black, widgets are empty; Settings draws with a white tile over part of it; a frame now and then has
-large stray triangles across it. No input (touches, keys),
+**Known faults** (2026-12-01). In the simulator: home-screen icons are the generic placeholder (the grid),
+the wallpaper is black, the Maps widget is empty (glass, blurs and the Calendar widget draw). No input (touches, keys),
 no app install tried, no audio, tvOS and watchOS not tried. On the Mac side: see the state below (the default
 wallpaper, Dock icons, shadows). FSEvents streams register and deliver nothing. `sudo` works; real passwords at a
 login window do not (the user is logged in automatically).
@@ -140,8 +139,10 @@ State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
   the system with it. Not right yet: the wallpaper is black, app icons are placeholders, widgets are empty. Not tried:
   launching and installing apps, input.
 - Compute passes run at the host (2026-12-01): a compute pipeline, its textures, samplers and buffers and its
-  dispatches go to mtlvk as render passes do. Kernels that keep data in imageblocks (Apple's tile-based GPUs' own
-  memory) are left out.
+  dispatches go to mtlvk as render passes do. Kernels with an imageblock (CoreAnimation's blurs, CoreImage's) need
+  mtlvk to be told the imageblock's size: apply `macos/patches/mtlvk-imageblock-size.patch` in `~/x86sim` and build
+  `linux/mtlvk` again (`cargo build --release`). With an mtlvk as it comes, set `IOKITD_NO_IMAGEBLOCK_KERNELS` for
+  iokitd, or the first blur stops mtlvk.
 - File watches work (kqueue's vnode events; no file was ever watched on arm64 before: see `install.sh` and
   `patch-kernel.py`), and FSEvents streams register (fseventsd starts; it delivers no events yet).
 - `sample <process>` works on a hung program (addresses only; `ipsw dyld a2s` on the root's own cache names them),
