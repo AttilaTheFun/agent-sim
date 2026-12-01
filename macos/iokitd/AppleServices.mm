@@ -341,6 +341,20 @@ public:
 			if (arguments->scalarOutputCount >= 1)
 				arguments->scalarOutput[0] = 0;
 			arguments->structureOutputSize = 0; // (nothing to write back through the trap's arguments)
+			if (getenv("IOKITD_TRACE") && selector != 0x10000 && arguments->scalarInputCount >= 1)
+			{
+				// (how much of the surface is written by now: of 4096 words spread over it, those not zero)
+				auto found = gAppleSurfaces.find((uint32_t) arguments->scalarInput[0]);
+				if (found != gAppleSurfaces.end() && found->second->pixels && found->second->size >= 0x4000)
+				{
+					const AppleSurface* surface = found->second;
+					uint64_t step = (surface->size / 4096) & ~7ull, set = 0;
+					for (uint64_t at = 0; at + 8 <= surface->size; at += step)
+						set += *(const uint64_t*) ((const uint8_t*) surface->pixels + at) != 0;
+					fprintf(stderr, "iokitd: surface %u at its trap %u: %llu of 4096 sampled words set\n", surface->id, selector - 0x10000,
+						(unsigned long long) set);
+				}
+			}
 			return kIOReturnSuccess;
 		}
 		if (selector == 44)
