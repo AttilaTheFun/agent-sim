@@ -2960,6 +2960,21 @@ static void report_fault(int sig, void* uc, bool apple)
 			close(fd);
 		text[n > 0 ? n : 0] = 0;
 		uint64_t at = strtoull(text, NULL, 16), pointer = 0, words[8], more[8];
+		if (text[0] == 'x')
+		{
+			// ("x21": the 48 words that a register of the fault points to)
+			int n = atoi(text + 1);
+			uint64_t from = n >= 0 && n < 31 ? mc->x[n] : 0, block[48];
+			long self = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */);
+			if (self >= 0 && linux_syscall(self, (long) block, sizeof(block), (long) from, 0, 0, 67 /* pread64 */) == sizeof(block))
+				for (int i = 0; i < 48; i += 6)
+					LOG("applehost:   x%d + 0x%x: %llx %llx %llx %llx %llx %llx\n", n, i * 8, block[i], block[i + 1], block[i + 2], block[i + 3], block[i + 4], block[i + 5]);
+			else
+				LOG("applehost:   x%d (0x%llx) points to nothing readable\n", n, from);
+			if (self >= 0)
+				linux_syscall(self, 0, 0, 0, 0, 0, 57 /* close */);
+			at = 0;
+		}
 		long mem = at ? linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */) : -1;
 		if (mem >= 0 && linux_syscall(mem, (long) &pointer, 8, (long) at, 0, 0, 67 /* pread64 */) == 8)
 		{
