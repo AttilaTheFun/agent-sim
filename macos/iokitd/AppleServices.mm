@@ -2156,16 +2156,25 @@ private:
 				// drawPrimitives with instances, small: the first vertex, how many, the instances, the type (16 bits each)
 				const uint8_t* a = stream + at + 8;
 				uint32_t draw[6] = { *(const uint16_t*) (a + 6), *(const uint16_t*) a, *(const uint16_t*) (a + 2), *(const uint16_t*) (a + 4), 0, 0 };
-				commands.command(vkmtl::kRenderDraw, draw, sizeof(draw));
-				count++;
+				if (draw[0] <= 4) // (a primitive type Metal has)
+				{
+					commands.command(vkmtl::kRenderDraw, draw, sizeof(draw));
+					count++;
+				}
 			}
 			else if (to && inPass && command == 0x1 && size - 8 == 8)
 			{
 				// drawPrimitives, small: the primitive's type, then the first vertex and how many (16 bits each)
 				const uint8_t* a = stream + at + 8;
 				uint32_t draw[6] = { *(const uint32_t*) a, *(const uint16_t*) (a + 4), *(const uint16_t*) (a + 6), 1, 0, 0 };
-				commands.command(vkmtl::kRenderDraw, draw, sizeof(draw));
-				count++;
+				// (The same number, with 8 bytes that are the next command's number and size, goes before a command
+				// whose bindings the encoder writes out first: "0x6e, 0x1c" before setFragmentBuffers. That is no
+				// draw of 110 kinds of primitive; taken for one, the host refused the whole command buffer.)
+				if (draw[0] <= 4)
+				{
+					commands.command(vkmtl::kRenderDraw, draw, sizeof(draw));
+					count++;
+				}
 			}
 			at += size;
 		}
