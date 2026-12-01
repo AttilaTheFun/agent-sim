@@ -1674,6 +1674,26 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = session;
 		break;
 	}
+	case 46: // sigaction(signal, new, old)
+		// SIGSYS is how every system call of the program gets here: a handler of the program's own for it (LLVM's
+		// tools set one for each signal that ends a program, so clang and swiftc do) must not replace this one, or the
+		// next call ends the process ("Bad system call"). It is kept and answered back, and never runs.
+		if (args[0] == 12 /* SIGSYS */)
+		{
+			static struct { uint64_t handler; uint32_t mask, flags; } programs_sigsys;
+			const uint64_t* new = (const uint64_t*) args[1]; // (handler, trampoline, mask and flags)
+			if (args[2])
+				memcpy((void*) args[2], &programs_sigsys, sizeof(programs_sigsys));
+			if (new)
+			{
+				programs_sigsys.handler = new[0];
+				memcpy(&programs_sigsys.mask, &new[2], 8);
+			}
+			ret = 0;
+			break;
+		}
+		ret = bsd(nr, args);
+		break;
 	case 244: // posix_spawn(&pid, path, description, arguments, environment)
 		// A child that is to start in another audit session (launchd, for what it starts in loginwindow's): the
 		// port action that names the session's port. The child is told by a variable of its environment, which its
