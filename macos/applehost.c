@@ -163,6 +163,38 @@ extern unsigned char* CC_SHA256(const void* data, uint32_t length, unsigned char
 // libpthread's to keep, in Apple's TSD: copied into the kernel side's at every crossing. (Not pthread_self: Darling's
 // own libpthread, which the emulation locks its mutexes with, reads its thread structure through that slot. What the
 // emulation's workqueue code hands back to start_wqthread from it is put right in the thread's entry.)
+// Apple silicon's clock. mach_absolute_time on every Apple-silicon Mac counts a 24 MHz timer: a tick is 125/3 ns,
+// which mach_timebase_info says, and which a good deal of Apple's code does not ask but knows (Swift's concurrency
+// runtime turns a sleep's nanoseconds into ticks by multiplying with 3/125; so do others). The emulation's mach
+// time is in nanoseconds, with a timebase of 1/1. Apple's programs are given the Mac's: where a mach time crosses
+// to them it is turned into ticks, and where one comes from them, into nanoseconds (the two clock traps,
+// mach_timebase_info, mach_wait_until, the mk_timer calls, kevent's timers in mach time). Before, every Swift
+// Task.sleep ended at once: its deadline, 42 times too small, was long past (WallpaperAgent's watchdogs "timed
+// out" in the millisecond they started, and it never got a wallpaper from its extensions).
+static inline uint64_t apple_ticks(uint64_t nanoseconds)
+{
+	return (uint64_t) ((unsigned __int128) nanoseconds * 3 / 125);
+}
+
+static inline uint64_t apple_nanoseconds(uint64_t ticks)
+{
+	unsigned __int128 ns = (unsigned __int128) ticks * 125 / 3;
+	return ns > UINT64_MAX ? UINT64_MAX : (uint64_t) ns; // ("never" stays never)
+}
+
+// (a list of kevents as a program hands it in: timers whose time is in mach time, NOTE_MACHTIME, with their leeway)
+static void timers_to_nanoseconds(void* list, long count)
+{
+	uint64_t* event = (uint64_t*) list;
+	for (long i = 0; event && i < count && i < 4096; i++, event += 9)
+	{
+		if ((int16_t) event[1] != -7 /* EVFILT_TIMER */ || !((uint32_t) event[3] & 0x100 /* NOTE_MACHTIME */))
+			continue;
+		event[4] = apple_nanoseconds(event[4]); // (data: the time, or the interval)
+		event[6] = apple_nanoseconds(event[6]); // (ext[1]: the leeway)
+	}
+}
+
 static inline void mirror_tsd(const struct thread_entry* t)
 {
 	const uint64_t* apple = (const uint64_t*) t->apple_tsd;
@@ -1322,10 +1354,7 @@ static struct own_sysctl
 	{ "hw.model", "VirtualMac2,1", 14 }, // (with hw.target below: a virtual Mac. trustd's analytics throw without a model)
 	{ "hw.osenvironment", "", 1 },
 	{ "hw.target", "VMA2MACOSAP", 12 },
-	// the clock's ticks in a second: a billion, since a tick is a nanosecond here (mach_timebase_info says 1/1; the
-	// emulation passed on the host counter's 24 MHz). Anything that turns nanoseconds into ticks with this number
-	// would be 42 times out. (Not what makes WallpaperAgent's watchdogs time out at once: they still do.)
-	{ "hw.tbfrequency", { 0x00, (char) 0xca, (char) 0x9a, 0x3b, 0, 0, 0, 0 }, 8 },
+	// (hw.tbfrequency is the emulation's: the host counter's 24 MHz, which is the Mac's and agrees with apple_ticks)
 	{ "kern.bootobjectspath", "", 1 },
 	{ "kern.bootuuid", "", 1 },
 	{ "kern.dyld_flags", { 0 }, 4 },
@@ -1446,7 +1475,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				for (long i = 0; i < args[2] && i < 8; i++, list += 9)
 					LOG("applehost:   returned: ident 0x%llx filter %d flags 0x%x fflags 0x%x data %lld ext %llu %llu; now %llu\n", (unsigned long long) list[0],
 						(int) (int16_t) list[1], (unsigned) (uint16_t) (list[1] >> 16), (unsigned) (uint32_t) list[3], (long long) list[4],
-						(unsigned long long) list[5], (unsigned long long) list[6], (unsigned long long) mach_absolute_time());
+						(unsigned long long) list[5], (unsigned long long) list[6], (unsigned long long) apple_ticks(mach_absolute_time()));
 			}
 			if (nr == 305) // (psynch_cvwait: the mutex's generation, the flags, then the time to wait: seconds, nanoseconds)
 				LOG("applehost:   cvwait: %lx, %lx; %ld s %ld ns\n", args[4], args[5], args[6], args[7]);
@@ -1544,6 +1573,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	long ret;
 	if (nr == 374 || nr == 375) // kevent_qos, kevent_id: the changes asked for
 		note_source_changes((const struct kevent_qos*) args[1], args[2]);
+	if (nr == 374 || nr == 375)
+		timers_to_nanoseconds((void*) args[1], args[2]);
+	// (workq_kernreturn: the changes a workqueue thread hands back as it returns, WQOPS_THREAD_KEVENT_RETURN and
+	// WQOPS_THREAD_WORKLOOP_RETURN: libdispatch arms its timers this way)
+	if (nr == 368 && (args[0] == 0x40 || args[0] == 0x100))
+		timers_to_nanoseconds((void*) args[1], args[2]);
 	switch (nr)
 	{
 	case SYS_madvise:
@@ -2595,9 +2630,9 @@ static void sigsys(int sig, void* info, void* uc)
 		}
 	}
 	else if (nr == MACH_ARM_TRAP_ABSTIME)
-		mc->x[0] = mach_absolute_time();
+		mc->x[0] = apple_ticks(mach_absolute_time());
 	else if (nr == MACH_ARM_TRAP_CONTTIME)
-		mc->x[0] = mach_continuous_time();
+		mc->x[0] = apple_ticks(mach_continuous_time());
 	else if (nr < 0)
 	{
 		long args[9];
@@ -2627,6 +2662,17 @@ static void sigsys(int sig, void* info, void* uc)
 			args[2] = (uint32_t) args[2];
 			args[3] = (uint32_t) args[3];
 		}
+		// mach time from the program, in its ticks (see apple_ticks): mach_wait_until's deadline, mk_timer_arm's
+		// and mk_timer_arm_leeway's times
+		if (-nr == 90)
+			args[0] = (long) apple_nanoseconds((uint64_t) args[0]);
+		if (-nr == 93)
+			args[1] = (long) apple_nanoseconds((uint64_t) args[1]);
+		if (-nr == 95)
+		{
+			args[2] = (long) apple_nanoseconds((uint64_t) args[2]);
+			args[3] = (long) apple_nanoseconds((uint64_t) args[3]);
+		}
 		if (verbose && !trace_terse && -nr == 24 && args[1])
 			LOG("applehost: mach_port_construct: options 0x%x, limit %u, more 0x%llx\n", ((const uint32_t*) args[1])[0], ((const uint32_t*) args[1])[1],
 				((const uint64_t*) args[1])[1]);
@@ -2648,6 +2694,13 @@ static void sigsys(int sig, void* info, void* uc)
 			mc->x[0] = mach_msg2(args);
 		else if (-nr == MACH_TRAP_iokit_user_client)
 			mc->x[0] = user_client_trap(args);
+		else if (-nr == 89 && args[0])
+		{
+			// mach_timebase_info: a tick is 125/3 ns
+			((uint32_t*) args[0])[0] = 125;
+			((uint32_t*) args[0])[1] = 3;
+			mc->x[0] = 0;
+		}
 		else if (-nr == 48 || -nr == 49 || (-nr >= 51 && -nr <= 53))
 			mc->x[0] = 0; // macx_swapon, macx_swapoff, macx_triggers, backing store: launchd turns swap on at boot; there is none to turn
 		else
@@ -2655,6 +2708,9 @@ static void sigsys(int sig, void* info, void* uc)
 			mc->x[0] = mach(-nr, args);
 			if (-nr == MACH_TRAP_task_self)
 				task_self_name = (uint32_t) mc->x[0];
+			// (mk_timer_cancel says when the timer would have gone off: in ticks)
+			if (-nr == 94 && mc->x[0] == 0 && args[1])
+				*(uint64_t*) args[1] = apple_ticks(*(uint64_t*) args[1]);
 		}
 		if (verbose && !trace_terse)
 			LOG("applehost: mach %d = %llx\n", -nr, mc->x[0]);
