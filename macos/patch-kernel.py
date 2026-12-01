@@ -365,3 +365,15 @@ if "the emulation's own descriptors keep their flags" not in s:
     if "common/guarded/table.h" not in s:
         s = s.replace("#include <darling/emulation/common/simple.h>\n", "#include <darling/emulation/common/simple.h>\n#include <darling/emulation/common/guarded/table.h>\n", 1)
     open(p, "w").write(s)
+
+# inotify_init() on arm64 (Linux has only inotify_init1 there) made the instance and returned nothing: its caller
+# got whatever was in the register. libkqueue's file watches (EVFILT_VNODE) then asked for a watch on a descriptor
+# that was no inotify instance (EINVAL: with install.sh's change of the x86-64 system call numbers there, the two
+# reasons no file watch ever worked on arm64).
+p = src + "/linux_premigration/ext/inotify_init.c"
+s = open(p).read()
+if "return inotify_init1(0);" not in s:
+    old = "		inotify_init1(0);\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "		return inotify_init1(0);\n")
+    open(p, "w").write(s)
