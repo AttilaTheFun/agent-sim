@@ -792,18 +792,26 @@ public:
 				}
 				if (kind == 2 && arguments->structureInputSize >= 0xb8 + 39)
 				{
-					// (a texture: after the family's 0xb4 bytes, the plugin's reference for it, the number its
-					// commands name it by, and its description, packed: a byte of the type and four flags, the pixel
-					// format (2 bytes), the usage (4), width, height, depth (4 each), mipmap levels, samples, array
-					// length (2 each), 2 and 8 bytes more, the four swizzle channels)
-					uint32_t reference = *(const uint32_t*) (asked + 0xb4);
+					// (a texture: after the family's 0x88 bytes, a record of 0x24 bytes for each mipmap level: where
+					// the level starts in the memory, its size, the bytes from one row to the next, its width, height
+					// and depth; then 8 bytes, the plugin's reference for the texture, and its description, packed: a
+					// byte of the type and four flags, the pixel format (2 bytes), the usage (4), width, height, depth
+					// (4 each), mipmap levels, samples, array length (2 each), 2 and 8 bytes more, the four swizzle
+					// channels. A texture of one level is 224 bytes in all; one with nine levels, 512: the wallpaper's
+					// picture as its extension draws it. Taken as one level, the reference was read out of the second
+					// level's record and no such texture was ever at the host.)
+					size_t levels = 1, all = arguments->structureInputSize;
+					if (all >= 0x88 + 0x24 + 52 && (all - 0x88 - 52) % 0x24 == 0)
+						levels = (all - 0x88 - 52) / 0x24;
+					const uint8_t* after = asked + 0x88 + levels * 0x24 + 8;
+					uint32_t reference = *(const uint32_t*) after;
 					m_textures[reference] = number;
-					// (the bytes from one row to the next, which the texture's layout states at +0x98: its memory is
-					// rounded up to whole pages, and its size divided by its height is no stride)
-					hostTexture(reference, number, asked + 0xb8, size, *(const uint64_t*) (asked + 0x98));
+					// (the first level's size and row: the memory is rounded up to whole pages and holds the other
+					// levels after it, so its size divided by the height is no stride)
+					hostTexture(reference, number, after + 4, levels > 1 ? *(const uint64_t*) (asked + 0x90) : size, *(const uint64_t*) (asked + 0x98));
 					if (getenv("IOKITD_TRACE"))
-						fprintf(stderr, "iokitd: GPU texture %u is resource %u: type %u, format %u, usage 0x%x, %u by %u\n", reference, number, asked[0xb8] & 0xf,
-							*(const uint16_t*) (asked + 0xb9), *(const uint32_t*) (asked + 0xbb), *(const uint32_t*) (asked + 0xbf), *(const uint32_t*) (asked + 0xc3));
+						fprintf(stderr, "iokitd: GPU texture %u is resource %u: type %u, format %u, usage 0x%x, %u by %u, %zu level(s)\n", reference, number, after[4] & 0xf,
+							*(const uint16_t*) (after + 5), *(const uint32_t*) (after + 7), *(const uint32_t*) (after + 11), *(const uint32_t*) (after + 15), levels);
 				}
 				uint64_t* words = (uint64_t*) out;
 				words[0] = m_resourceCursor;
@@ -1056,6 +1064,10 @@ private:
 			return;
 		hostForgetTexture(reference);
 		vkmtl::TextureDescription d = described(packed);
+		// (of a texture with mipmap levels the host has the first: the others are the program's to fill, by blits
+		// that are not carried out yet, and a sampler that reached for them would draw nothing)
+		if (d.mipmapLevelCount > 1)
+			d.mipmapLevelCount = 1;
 		std::vector<uint8_t> answer;
 		bool taken = false;
 		if (d.textureType == 2)
