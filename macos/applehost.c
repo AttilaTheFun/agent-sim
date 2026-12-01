@@ -744,9 +744,45 @@ static long user_client_trap(long* a)
 	}
 	long drop[9] = { task_self_name, reply_port, 1 /* the receive right */, -1 };
 	mach(19 /* mach_port_mod_refs */, drop);
+	if (index == 4 && connection == surface_connection && a[2])
+		surface_open((uint32_t) a[2], -1); // (IOSurfaceClientRelease: the client is gone)
 	if (verbose)
 		LOG("applehost[%d]: user client trap %u on 0x%x (%lx, %lx, %lx, %lx) = 0x%lx\n", trace_pid, index, connection, a[2], a[3], a[4], a[5], result);
 	return result;
+}
+
+// The surfaces this process has open (an IOSurfaceClient of the framework's for each), by ID. A kernel answers a
+// lookup of one the task already has with -1 where the record's first address would be, and IOSurface.framework then
+// takes its own record of the surface from its cache (IOSurfaceClientLookupFromMachPort). Given a whole record
+// again it made a second client for the surface and put that in the cache in place of the first, which others still
+// held: the simulator's render server, handed a surface by port that it had already, later used a client that had
+// been freed. A surface is open from its create or first lookup to the release of its client (trap 4).
+static uint32_t open_surfaces[4096];
+static uint32_t surface_connection;
+static char open_surfaces_lock;
+
+static bool surface_open(uint32_t surface, int change)
+{
+	while (__atomic_test_and_set(&open_surfaces_lock, __ATOMIC_ACQUIRE))
+		;
+	bool found = false;
+	int free_slot = -1;
+	for (unsigned i = 0; i < sizeof(open_surfaces) / sizeof(open_surfaces[0]); i++)
+	{
+		if (open_surfaces[i] == surface)
+		{
+			found = true;
+			if (change < 0)
+				open_surfaces[i] = 0;
+			break;
+		}
+		if (!open_surfaces[i] && free_slot < 0)
+			free_slot = (int) i;
+	}
+	if (!found && change > 0 && free_slot >= 0)
+		open_surfaces[free_slot] = surface;
+	__atomic_clear(&open_surfaces_lock, __ATOMIC_RELEASE);
+	return found;
 }
 
 static long mach_msg2(long* a)
@@ -909,6 +945,7 @@ static long mach_msg2(long* a)
 		if (surface)
 			*scalar = surface;
 	}
+	uint32_t method_selector = request && id == 2865 && send_size >= 40 ? ((const uint32_t*) data)[8] : ~0u;
 	uint64_t own_from = 0, own_length = 0;
 	if (request && id == 2865 && send_size >= 44 + 0x70 && ((const uint32_t*) data)[8] == 9 && ((const uint32_t*) data)[9] == 0
 		&& ((const uint32_t*) data)[10] >= 0x70)
@@ -1025,6 +1062,18 @@ static long mach_msg2(long* a)
 			if ((record[0] & 0xffffffff00000000ull) == 0x4153524600000000ull)
 			{
 				uint32_t surface = (uint32_t) record[0];
+				surface_connection = remote;
+				if ((method_selector == 4 || method_selector == 34) && surface_open(surface, 0))
+				{
+					// (a lookup of a surface this process has: see open_surfaces)
+					record[0] = ~0ull;
+					memcpy((char*) r + 40, record, 8);
+					if (verbose)
+						LOG("applehost[%d]: surface %u is looked up again: already open here\n", trace_pid, surface);
+				}
+				else
+				{
+				surface_open(surface, 1);
 				for (int k = 0; k < 3; k++)
 				{
 					uint64_t address = 0, size = 0;
@@ -1034,6 +1083,7 @@ static long mach_msg2(long* a)
 						LOG("applehost[%d]: surface %u, memory %d = 0x%lx: 0x%llx + 0x%llx\n", trace_pid, surface, k, result, address, size);
 				}
 				memcpy((char*) r + 40, record, sizeof(record));
+				}
 			}
 		}
 	}
