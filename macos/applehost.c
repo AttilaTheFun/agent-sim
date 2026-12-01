@@ -151,6 +151,11 @@ static uint32_t audit_port(int32_t session);
 static int32_t audit_session_of(uint32_t port);
 static void audit_enter(int32_t session);
 static long audit_spawn(long nr, long* args);
+
+// The root's mount flags as XNU gives them (f_flags of statfs): MNT_ROOTFS and MNT_LOCAL. The emulation's are Linux's
+// translated, with neither; fseventsd takes the volume with MNT_ROOTFS for the one its event log is on and, finding
+// none, never finishes starting ("No global disk logger state?!"): every FSEvents stream then waits and fails.
+#define ROOT_MOUNT_FLAGS (0x4000u /* MNT_ROOTFS */ | 0x1000u /* MNT_LOCAL */)
 static bool audit_read(const char* name, uint8_t* info);
 static long signature_blob(const char* path, uint32_t magic, uint8_t* out, size_t room);
 static uint32_t big32(const uint8_t* p);
@@ -1804,6 +1809,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 					memset(fs + 72, 0, 16);
 					strcpy(fs + 72, "apfs");
 				}
+				if (root)
+					*(uint32_t*) (fs + 64) |= ROOT_MOUNT_FLAGS;
 				if (out && kept < room)
 					memcpy(out + kept * ENTRY, fs, ENTRY);
 				if (!out || kept < room)
@@ -1849,6 +1856,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				memset(fs + 72, 0, 16);
 				strcpy(fs + 72, "apfs");
 			}
+			if (strcmp(fs + 88, "/") == 0)
+				*(uint32_t*) (fs + 64) |= ROOT_MOUNT_FLAGS;
 		}
 		break;
 	}
