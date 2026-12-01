@@ -34,13 +34,19 @@ State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
   icons. Synthetic events work (`tools/click.js`, after `tools/grant-events.sh`): a posted click presses an
   alert's button. App Sandbox programs start (secinitd answers them; the wallpaper's and the widgets' extensions
   run).
-- Not there: the wallpaper (WallpaperAgent's watchdogs time out the moment they start, so it never gets a
-  wallpaper from its extensions and falls back to plain gray after some minutes), the Dock's app icons, compute
+- Not there: the wallpaper (WallpaperAgent gets one from its image extension, which decodes the picture; what
+  the extension then draws of it by GPU is black: textures the GPU stand-in does not make), the Dock's app icons, compute
   passes (blur, glass), window shadows (drawn as opaque black), some stray triangles, real input devices. Two
   alerts come up at login (an unreadable disk, a missing keychain). About one boot in four ends some 20 s in
   (every process aborts at once; a zero-byte `core` appears in the prefix: darlingserver, probably).
 - The root goes without syspolicyd and biometrickitd (see `make-root.sh` for why).
 
+- The clock is Apple silicon's (2026-12-01): mach time in 24 MHz ticks, timebase 125/3, wherever it crosses to
+  Apple's programs. Swift's runtime and others convert with that factor without asking; with nanoseconds every
+  Swift sleep and timeout ended at once. `tools/clocks.js`, `timers.js`, `dtime.js` and `dafter.js` check clocks,
+  waits and libdispatch's timers from inside the system (`osascript -l JavaScript`, which also runs without launchd).
+- Programs built for plain arm64 run as well as Apple's arm64e ones (a Swift program built by Xcode does), on the
+  same cache with the same dyld, as on a Mac.
 - Command-line programs run: Apple's bash, zsh, perl, awk, ls, ps, sysctl, plutil, sqlite3, curl, ssh, sw_vers and
   the like, with threads, pipes, fork, exec and posix_spawn. Fifty launches of `/usr/bin/true` take 0.52 s; an idle
   process is 14 MB (PSS), 1.7 MB of it private.
