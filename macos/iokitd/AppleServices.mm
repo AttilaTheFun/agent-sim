@@ -911,6 +911,7 @@ public:
 						m_viewOf[reference] = parent;
 					}
 				}
+				noteNot(reference, taken, m_hostTextures.count(parent) ? "a view the host refused" : "a view of a texture that is not there", *(const uint16_t*) (asked + 24), parent, 0);
 				if (getenv("IOKITD_TRACE"))
 					fprintf(stderr, "iokitd: GPU texture %u, a view of texture %u (format %u, type %u) at the host: %s\n", reference, parent,
 						*(const uint16_t*) (asked + 24), *(const uint16_t*) (asked + 26), taken ? "made" : m_hostTextures.count(parent) ? "refused" : "its texture is not there");
@@ -941,13 +942,18 @@ public:
 					auto owner = m_buffers.find(*(const uint32_t*) (asked + 20));
 					if (owner != m_buffers.end())
 						m_bufferTextures[reference] = { owner->second, *(const uint64_t*) (asked + 24), *(const uint64_t*) (asked + 32) * d.height };
+					noteNot(reference, taken, "over a buffer, refused", d.pixelFormat, d.width, d.height);
 					if (getenv("IOKITD_TRACE"))
 						fprintf(stderr, "iokitd: GPU texture %u over buffer %u (%llu by %llu, format %u, at %llu, %llu bytes a row) at the host: %s\n", reference,
 							*(const uint32_t*) (asked + 20), (unsigned long long) d.width, (unsigned long long) d.height, d.pixelFormat,
 							(unsigned long long) *(const uint64_t*) (asked + 24), (unsigned long long) *(const uint64_t*) (asked + 32), taken ? "made" : "refused");
 				}
-				else if (getenv("IOKITD_TRACE"))
-					fprintf(stderr, "iokitd: GPU texture %u over buffer %u: no such buffer at the host\n", reference, *(const uint32_t*) (asked + 20));
+				else
+				{
+					m_whyNot[reference] = "over a buffer that is not at the host";
+					if (getenv("IOKITD_TRACE"))
+						fprintf(stderr, "iokitd: GPU texture %u over buffer %u: no such buffer at the host\n", reference, *(const uint32_t*) (asked + 20));
+				}
 			}
 			break;
 		case 260:
@@ -1105,7 +1111,10 @@ private:
 	void hostTexture(uint32_t reference, uint32_t number, const uint8_t* packed, uint64_t bytes, uint64_t stride)
 	{
 		if (!hostBuffer(number))
+		{
+			m_whyNot[reference] = "its memory is not at the host";
 			return;
+		}
 		hostForgetTexture(reference);
 		vkmtl::TextureDescription d = described(packed);
 		// (A texture with mipmap levels is one of the host's own, with all its levels: the program fills the others
@@ -1135,6 +1144,7 @@ private:
 		if (taken)
 			m_hostTextures[reference] = true;
 			m_formats[reference] = d.pixelFormat;
+		noteNot(reference, taken, "of the program's memory, refused", d.pixelFormat, d.width, d.height);
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u at the host: %s\n", reference, taken ? "made" : "refused");
 	}
@@ -1182,9 +1192,28 @@ private:
 		if (taken)
 			m_hostTextures[reference] = true;
 			m_formats[reference] = d.pixelFormat;
+		noteNot(reference, taken, "the host's own, refused", d.pixelFormat, d.width, d.height);
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u, the host's own (type %u, format %u, usage 0x%llx, %llu by %llu) at the host: %s\n", reference, d.textureType,
 				d.pixelFormat, (unsigned long long) d.usage, (unsigned long long) d.width, (unsigned long long) d.height, taken ? "made" : "refused");
+	}
+
+	// (for the trace: why a texture that is drawn from or into is not at the host)
+	const char* whyNot(uint32_t reference)
+	{
+		auto found = m_whyNot.find(reference);
+		return found == m_whyNot.end() ? "never made known to the host" : found->second.c_str();
+	}
+	void noteNot(uint32_t reference, bool taken, const char* how, uint32_t format, uint64_t width, uint64_t height)
+	{
+		if (taken)
+			m_whyNot.erase(reference);
+		else
+		{
+			char text[160];
+			snprintf(text, sizeof(text), "%s, format %u, %llu by %llu", how, format, (unsigned long long) width, (unsigned long long) height);
+			m_whyNot[reference] = text;
+		}
 	}
 
 	void hostDrawnInto(uint32_t reference)
@@ -1479,6 +1508,7 @@ private:
 		if (taken)
 			m_hostTextures[reference] = true;
 			m_formats[reference] = d.pixelFormat;
+		noteNot(reference, taken, "over a surface, refused", d.pixelFormat, d.width, d.height);
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u is surface %u (%llu by %llu, format %u, usage 0x%llx) at the host: %s\n", reference, surfaceID,
 				(unsigned long long) d.width, (unsigned long long) d.height, d.pixelFormat, (unsigned long long) d.usage, taken ? "made" : "refused");
@@ -1507,7 +1537,7 @@ private:
 			const uint8_t* attachment = descriptor + 0x4c + i * 0x3c;
 			uint32_t reference = *(const uint32_t*) attachment, actions = *(const uint32_t*) (attachment + 0x14);
 			if (reference && !m_hostTextures.count(reference) && getenv("IOKITD_TRACE"))
-				fprintf(stderr, "iokitd: GPU pass: color %d is texture %u, which is not at the host\n", i, reference);
+				fprintf(stderr, "iokitd: GPU pass: color %d is texture %u, which is not at the host (%s)\n", i, reference, whyNot(reference));
 			if (reference == 0 || !m_hostTextures.count(reference))
 				continue;
 			if (formatHasDepth(m_formats[reference]) || formatHasStencil(m_formats[reference]))
@@ -1695,7 +1725,7 @@ private:
 					struct __attribute__((packed)) { uint64_t texture; uint32_t index; } bind =
 						{ reference && m_hostTextures.count(reference) ? m_hostBase | kHostTexture | reference : 0, first + i };
 					if (getenv("IOKITD_TRACE") && reference && !bind.texture)
-						fprintf(stderr, "iokitd: GPU compute texture %u (not at the host)\n", reference);
+						fprintf(stderr, "iokitd: GPU compute texture %u (not at the host: %s)\n", reference, whyNot(reference));
 					commands.command(vkmtl::kComputeTexture, &bind, sizeof(bind));
 					count++;
 				}
@@ -1875,7 +1905,7 @@ private:
 							for (size_t k = 0; k < of; k += 64)
 								set += memory->second.bytes[k] != 0 || memory->second.bytes[k + 1] != 0 || memory->second.bytes[k + 2] != 0 || memory->second.bytes[k + 3] != 0;
 						}
-						fprintf(stderr, "iokitd: GPU draw from texture %u%s: %zu of %zu sampled pixels set\n", reference, bind.texture ? "" : " (not at the host)", set, of / 64);
+						fprintf(stderr, "iokitd: GPU draw from texture %u%s%s: %zu of %zu sampled pixels set\n", reference, bind.texture ? "" : " (not at the host): ", bind.texture ? "" : whyNot(reference), set, of / 64);
 					}
 					commands.command(vkmtl::kRenderTexture, &bind, sizeof(bind));
 					count++;
@@ -2191,6 +2221,7 @@ private:
 	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
 	std::map<uint32_t, uint32_t> m_viewOf; // a texture that is a view -> the texture it is a view of
 	std::map<uint32_t, uint32_t> m_formats; // a texture at the host -> its pixel format there
+	std::map<uint32_t, std::string> m_whyNot; // (for the trace) a texture that is not at the host: what became of it
 	std::map<uint32_t, ComputeLimits> m_computeLimits; // a compute pipeline at the host: what it can do
 	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
 	std::map<uint32_t, Upload> m_hostUploads;
