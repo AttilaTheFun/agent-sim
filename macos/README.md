@@ -26,8 +26,7 @@ How a process is put together (`applehost.c` has the long version):
 
 ## From this branch to a simulator's screenshot
 
-Every step below was done in one Nimbus container lease on 2026-12-01, though not yet run from first to last on a
-fresh lease in this order. Nothing of Apple's leaves the lease: the restore image comes from Apple's CDN, Xcode and
+Run from first to last on a fresh Nimbus container lease on 2026-12-01. Nothing of Apple's leaves the lease: the restore image comes from Apple's CDN, Xcode and
 the simulator runtime from a Nimbus macOS VM.
 
 **1. The lease.** A container of the `ios` image (`ghcr.io/attilathefun/agent-sim-arm64`, the pinned digest), 8
@@ -56,9 +55,8 @@ programs that read it `< /dev/null`). The prefix (`~/.macos-prefix`) is the root
 clean system.
 
 **4. Xcode's tools.** Copy Xcode into the root from a Nimbus macOS VM (`xcode_27_2`), as tar streams over a socket
-(a VM reaches a container only through a forwarded port: lease a small second container of the same image and disk
-size with `ports: [9000]` that relays to the first; the VM sends to its gateway, `192.168.64.1`, at the port the
-lease prints):
+(a VM reaches a container only through a forwarded port: lease the container with `ports: [9099]`, listen there,
+and have the VM send to its gateway, `192.168.64.1`, at the port the lease prints):
 
 ```sh
 # in the VM, from /
@@ -68,7 +66,9 @@ sudo COPYFILE_DISABLE=1 tar -cf - --exclude Library/Developer/CoreSimulator/Volu
 sudo COPYFILE_DISABLE=1 tar -cf - Library/Apple | nc 192.168.64.1 <port>
 ```
 
-Each stream is unpacked with `tar -x -C /root/macos2/root`. Then, in the container: `xcodebuild -license accept`
+Each stream is unpacked with `tar -x` (GNU tar says it ignores Apple's extended headers, thousands of times:
+harmless), into the root once `rebuild.sh` has made it, or into a directory beside it that is then linked in
+(`cp -al <stage>/. <root>/`; the few files the root already has stay the root's). Then, in the container: `xcodebuild -license accept`
 (it writes `/Library/Preferences/com.apple.dt.Xcode.plist` into the prefix, so again after the prefix is deleted)
 and, for runs without launchd, `mkdir -p /var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/{C,T,0}`. With
 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`: actool, ibtool for AppKit, momc, clang, swiftc,
@@ -99,12 +99,12 @@ sleep 25
 $U $DEVELOPER_DIR/usr/bin/simctl io booted screenshot /Volumes/SystemRoot/tmp/safari.png
 ```
 
-with a boot of 300 seconds or more. `simctl boot` answers in about 20 s; the device's first boot shows its
-progress bar for a couple of minutes.
+with a boot of 300 seconds or more, 400 for a device's first boot (it shows its progress bar for some minutes;
+later boots reach the home screen in about three). `simctl boot` answers in about 20 s.
 
 **Known faults** (2026-12-01). In the simulator: glass and blur are flat grey, home-screen icons are placeholders,
-the wallpaper is black, widgets are empty; Settings draws with a white tile over part of it; once, with Settings
-and then Safari launched, CoreSimulator's render server died and the device went down. No input (touches, keys),
+the wallpaper is black, widgets are empty; Settings draws with a white tile over part of it; a frame now and then has
+large stray triangles across it. No input (touches, keys),
 no app install tried, no audio, tvOS and watchOS not tried. On the Mac side: see the state below (the default
 wallpaper, Dock icons, shadows). FSEvents streams register and deliver nothing. `sudo` works; real passwords at a
 login window do not (the user is logged in automatically).
