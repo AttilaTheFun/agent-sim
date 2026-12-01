@@ -25,7 +25,8 @@ command -v dscbake > /dev/null || clang -O2 -Wall -o /usr/local/bin/dscbake "$HE
 
 # the restore image (Apple's CDN), its dyld cache (the system cryptex) and its system volume
 URL=$(ipsw download ipsw --device $DEVICE --build "$BUILD" --urls | tail -1)
-[ -f mac.ipsw ] || curl -fL -C - -o mac.ipsw "$URL"
+# (under another name until it is whole: a download that was cut off is taken up again, not taken for the image)
+[ -f mac.ipsw ] || { curl -fL -C - --retry 5 --retry-delay 10 -o mac.ipsw.part "$URL" && mv mac.ipsw.part mac.ipsw; }
 ipsw extract --dyld --dyld-arch arm64e --device $DEVICE mac.ipsw -o cache
 ipsw extract --dmg fs mac.ipsw -o fs
 find fs -name '*.aea' | while read -r f; do ipsw fw aea "$f" -o fs && rm -f "$f"; done
