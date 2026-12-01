@@ -907,6 +907,7 @@ public:
 					if (taken)
 					{
 						m_hostTextures[reference] = true;
+						m_formats[reference] = hostFormat(*(const uint16_t*) (asked + 24));
 						m_viewOf[reference] = parent;
 					}
 				}
@@ -936,6 +937,7 @@ public:
 					taken = host()->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 					if (taken)
 						m_hostTextures[reference] = true;
+						m_formats[reference] = d.pixelFormat;
 					auto owner = m_buffers.find(*(const uint32_t*) (asked + 20));
 					if (owner != m_buffers.end())
 						m_bufferTextures[reference] = { owner->second, *(const uint64_t*) (asked + 24), *(const uint64_t*) (asked + 32) * d.height };
@@ -1131,6 +1133,7 @@ private:
 		}
 		if (taken)
 			m_hostTextures[reference] = true;
+			m_formats[reference] = d.pixelFormat;
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u at the host: %s\n", reference, taken ? "made" : "refused");
 	}
@@ -1176,6 +1179,7 @@ private:
 		bool taken = to->call(vkmtl::kTextureNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 		if (taken)
 			m_hostTextures[reference] = true;
+			m_formats[reference] = d.pixelFormat;
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u, the host's own (type %u, format %u, usage 0x%llx, %llu by %llu) at the host: %s\n", reference, d.textureType,
 				d.pixelFormat, (unsigned long long) d.usage, (unsigned long long) d.width, (unsigned long long) d.height, taken ? "made" : "refused");
@@ -1452,6 +1456,7 @@ private:
 		bool taken = to->call(vkmtl::kTextureNewOverBuffer, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 		if (taken)
 			m_hostTextures[reference] = true;
+			m_formats[reference] = d.pixelFormat;
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u is surface %u (%llu by %llu, format %u, usage 0x%llx) at the host: %s\n", reference, surfaceID,
 				(unsigned long long) d.width, (unsigned long long) d.height, d.pixelFormat, (unsigned long long) d.usage, taken ? "made" : "refused");
@@ -1467,6 +1472,11 @@ private:
 	}
 
 	// A render pass for the host, of the plugin's packed descriptor
+	// (Metal's pixel formats with depth: 250 Depth16Unorm, 252 Depth32Float, 255 Depth24Unorm_Stencil8, 260
+	// Depth32Float_Stencil8; with stencil: 253 Stencil8, 255, 260, 261 X32_Stencil8, 262 X24_Stencil8)
+	static bool formatHasDepth(uint32_t format) { return format == 250 || format == 252 || format == 255 || format == 260; }
+	static bool formatHasStencil(uint32_t format) { return format == 253 || format == 255 || format == 260 || format == 261 || format == 262; }
+
 	void hostPass(const uint8_t* descriptor, vkmtl::Writer& commands)
 	{
 		vkmtl::Pass pass = {};
@@ -1491,6 +1501,13 @@ private:
 		// at +0x3c and the value it is cleared to at +0x44. (A pipeline made for a depth or stencil format draws
 		// only in a pass that has the attachment: SwiftUI's renderer's.)
 		uint32_t depth = *(const uint32_t*) descriptor, stencil = *(const uint32_t*) (descriptor + 0x28);
+		// (One texture is named in both places when it holds both, and also when it holds one: CoreAnimation's
+		// stencil of 8 bits is its "depth" too. An attachment is only what its texture's format has: the host
+		// refuses a stencil texture as depth, and a color texture as either, and with it the whole pass.)
+		if (depth && !formatHasDepth(m_formats[depth]))
+			depth = 0;
+		if (stencil && !formatHasStencil(m_formats[stencil]))
+			stencil = 0;
 		if (depth && m_hostTextures.count(depth))
 		{
 			uint32_t actions = *(const uint32_t*) (descriptor + 0x14);
@@ -2068,6 +2085,7 @@ private:
 	std::map<uint32_t, bool> m_hostBuffers, m_hostTextures, m_hostFunctions, m_hostPipelines, m_hostSurfaces;
 	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
 	std::map<uint32_t, uint32_t> m_viewOf; // a texture that is a view -> the texture it is a view of
+	std::map<uint32_t, uint32_t> m_formats; // a texture at the host -> its pixel format there
 	std::map<uint32_t, ComputeLimits> m_computeLimits; // a compute pipeline at the host: what it can do
 	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
 	std::map<uint32_t, Upload> m_hostUploads;
