@@ -81,6 +81,10 @@
   machine has memory when it starts and stops when that fails; Linux's default overcommit heuristic refused the
   mapping, so the web view stayed empty (Isomer's Storybook WebView story). Anonymous memory is now mapped without
   commit accounting, as XNU maps it, whatever `vm.overcommit_memory` is (patches/darling-arm64, xnu).
+- arm64: the phones use the job's proxy. `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the environment of
+  `agent-sim phones up` (or `scripts/boot-arm64.sh`) become the phone's Web and Secure Web proxies and their
+  exceptions, so an app's `URLSession` and `WKWebView` requests go through the proxy; with none set, nothing changes
+  (patches/x86sim-arm64/0004).
 
 ## 0.1.0
 
