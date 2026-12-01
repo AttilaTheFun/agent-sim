@@ -1528,10 +1528,11 @@ private:
 			{
 				// What a compute pipeline can do, asked of the host once the pipeline is made: the pipeline's
 				// reference, a buffer's and where in it the answer goes, 28 bytes that the plugin copies into the
-				// pipeline when the commands are done: the static threadgroup memory's length, the most threads a
-				// threadgroup has, the thread execution width (8 bytes each), and a flag. Left unanswered they were
-				// all 0, and CoreSimulator's render server divides by the width (a trap, and the simulated device
-				// shut down). The host's numbers, or with no pipeline at the host what Apple's GPUs say.
+				// pipeline when the commands are done: the most threads a threadgroup has, the thread execution
+				// width, the static threadgroup memory's length (8 bytes each, in the order of the plugin's three
+				// getters), and a flag. Left unanswered they were all 0, and CoreSimulator's render server divides
+				// by the width (a trap, and the simulated device shut down). The host's numbers, or with no
+				// pipeline at the host what Apple's GPUs say.
 				uint32_t buffer = *(const uint32_t*) (stream + at + 12);
 				uint64_t offset = *(const uint64_t*) (stream + at + 16);
 				auto known = m_buffers.find(buffer);
@@ -1539,10 +1540,10 @@ private:
 				bool answered = memory != m_memory.end() && offset + 28 <= memory->second.size;
 				if (answered)
 				{
-					uint64_t info[3] = { 0, 1024, 32 };
+					uint64_t info[3] = { 1024, 32, 0 };
 					auto limits = m_computeLimits.find(*(const uint32_t*) (stream + at + 8));
 					if (limits != m_computeLimits.end() && limits->second.executionWidth)
-						info[0] = limits->second.staticThreadgroupMemory, info[1] = limits->second.maxThreads, info[2] = limits->second.executionWidth;
+						info[0] = limits->second.maxThreads, info[1] = limits->second.executionWidth, info[2] = limits->second.staticThreadgroupMemory;
 					memcpy(memory->second.bytes + offset, info, sizeof(info));
 					memset(memory->second.bytes + offset + 24, 0, 4);
 				}
