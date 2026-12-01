@@ -2330,6 +2330,8 @@ private:
 			else if (head > entrySize)
 			{
 				// (around the end: the length is left where the entry would have been, the entry goes to the start)
+				if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: GPU client %p: notification queue %u (%u bytes) goes around: head %u, tail %u, an entry of %u\n", this, number, queueSize, head, tail, entrySize);
 				if (queueSize - tail >= 4)
 					memcpy(entries + tail, &size, 4);
 				memcpy(entries, &size, 4);
