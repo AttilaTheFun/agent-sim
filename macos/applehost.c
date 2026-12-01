@@ -151,6 +151,8 @@ static uint32_t audit_port(int32_t session);
 static int32_t audit_session_of(uint32_t port);
 static void audit_enter(int32_t session);
 static long audit_spawn(long nr, long* args);
+static bool surface_open(uint32_t surface, int change);
+static uint32_t surface_connection;
 
 // The root's mount flags as XNU gives them (f_flags of statfs): MNT_ROOTFS and MNT_LOCAL. The emulation's are Linux's
 // translated, with neither; fseventsd takes the volume with MNT_ROOTFS for the one its event log is on and, finding
@@ -758,7 +760,6 @@ static long user_client_trap(long* a)
 // held: the simulator's render server, handed a surface by port that it had already, later used a client that had
 // been freed. A surface is open from its create or first lookup to the release of its client (trap 4).
 static uint32_t open_surfaces[4096];
-static uint32_t surface_connection;
 static char open_surfaces_lock;
 
 static bool surface_open(uint32_t surface, int change)
