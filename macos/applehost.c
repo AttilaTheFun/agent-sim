@@ -1323,8 +1323,8 @@ static struct own_sysctl
 	{ "hw.osenvironment", "", 1 },
 	{ "hw.target", "VMA2MACOSAP", 12 },
 	// the clock's ticks in a second: a billion, since a tick is a nanosecond here (mach_timebase_info says 1/1; the
-	// emulation passed on the host counter's 24 MHz). What turns nanoseconds into ticks with this number got a
-	// deadline 42 times too near, one long past: WallpaperAgent's watchdogs "timed out" as they started.
+	// emulation passed on the host counter's 24 MHz). Anything that turns nanoseconds into ticks with this number
+	// would be 42 times out. (Not what makes WallpaperAgent's watchdogs time out at once: they still do.)
 	{ "hw.tbfrequency", { 0x00, (char) 0xca, (char) 0x9a, 0x3b, 0, 0, 0, 0 }, 8 },
 	{ "kern.bootobjectspath", "", 1 },
 	{ "kern.bootuuid", "", 1 },

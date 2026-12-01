@@ -1,6 +1,6 @@
 // libdispatch's timed waits on each of its clocks: a semaphore nobody signals, waited on for 1.5 s by the uptime
 // clock, the wall clock and the continuous ("monotonic") clock, which Swift's Task.sleep uses. A wait that comes
-// back at once means libdispatch takes that clock's deadline for already past. NOT RUN YET (written 2026-12-01 for
+// back at once means libdispatch takes that clock's deadline for already past. All three were exact on 2026-12-01 (written for
 // WallpaperAgent's watchdogs, which time out in the millisecond they start).
 //   osascript -l JavaScript dtime.js        (inside the running system)
 ObjC.import('Foundation');
