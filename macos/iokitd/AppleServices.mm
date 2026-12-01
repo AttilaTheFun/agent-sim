@@ -1575,6 +1575,11 @@ private:
 			pass.color[i].slice = *(const uint16_t*) (attachment + 10);
 			if (resolve && m_hostTextures.count(resolve))
 			{
+				// (The host refuses a multisampled pass all the same, "a render pass with SampleCounts is not built":
+				// that is mtlvk's to build. Tried in its place: every texture and pipeline made with one sample and the
+				// pass drawn straight into the texture it resolves into. The home screen lost most of what it shows,
+				// twice, and the change was taken out. Until then iOS's icons, which IconRendering draws multisampled,
+				// stay the placeholder.)
 				pass.color[i].resolveTexture = m_hostBase | kHostTexture | resolve;
 				hostDrawnInto(resolve);
 			}
