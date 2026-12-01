@@ -2888,6 +2888,49 @@ static void backtrace_of_call(long nr, const struct linux_mcontext* mc)
 	}
 }
 
+// Which file an address of code is mapped from, and where in it: Linux's own record (/proc/self/maps), for the
+// libraries that are in no dyld cache (a program's own, Xcode's). "<path> + <file offset>" is what a disassembler
+// of the file wants; nothing is said for the cache and for anonymous memory.
+static void report_mapping(const char* what, uint64_t address)
+{
+	static char buffer[8192];
+	long fd = linux_syscall(-100, (long) "/proc/self/maps", 0, 0, 0, 0, 56 /* openat */);
+	if (fd < 0)
+		return;
+	size_t have = 0;
+	for (;;)
+	{
+		long n = linux_syscall(fd, (long) buffer + have, sizeof(buffer) - 1 - have, 0, 0, 0, 63 /* read */);
+		if (n <= 0)
+			break;
+		have += n;
+		buffer[have] = 0;
+		char* line = buffer;
+		for (char* end; (end = strchr(line, '\n')); line = end + 1)
+		{
+			*end = 0;
+			char* rest;
+			uint64_t from = strtoull(line, &rest, 16);
+			uint64_t to = *rest == '-' ? strtoull(rest + 1, &rest, 16) : 0;
+			if (address < from || address >= to)
+				continue;
+			while (*rest == ' ')
+				rest++;
+			while (*rest && *rest != ' ')
+				rest++; // (the permissions)
+			uint64_t offset = strtoull(rest, &rest, 16);
+			const char* path = strchr(rest, '/');
+			if (path)
+				LOG("applehost:   %s 0x%llx is %s + 0x%llx\n", what, address, path, address - from + offset);
+			linux_syscall(fd, 0, 0, 0, 0, 0, LINUX_NR_close);
+			return;
+		}
+		have = strlen(line);
+		memmove(buffer, line, have);
+	}
+	linux_syscall(fd, 0, 0, 0, 0, 0, LINUX_NR_close);
+}
+
 static void report_fault(int sig, void* uc, bool apple)
 {
 	struct linux_mcontext* mc = MCONTEXT(uc);
@@ -2895,11 +2938,14 @@ static void report_fault(int sig, void* uc, bool apple)
 		mc->x[30], mc->sp, apple ? "Apple's" : "Darling's");
 	for (int i = 0; i < 30; i += 5)
 		LOG("applehost:   x%d %llx %llx %llx %llx %llx\n", i, mc->x[i], mc->x[i + 1], mc->x[i + 2], mc->x[i + 3], mc->x[i + 4]);
+	report_mapping("pc", mc->pc);
 	uint64_t fp = mc->x[29];
 	for (int i = 0; i < 24 && fp > 0x1000 && !(fp & 7); i++)
 	{
 		const uint64_t* frame = (const uint64_t*) fp;
 		LOG("applehost:   from 0x%llx\n", frame[1] & 0x0000ffffffffffffull);
+		if (i < 8)
+			report_mapping("that", frame[1] & 0x0000ffffffffffffull);
 		if (frame[0] <= fp)
 			break;
 		fp = frame[0];
