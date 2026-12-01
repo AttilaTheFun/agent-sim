@@ -1797,8 +1797,9 @@ private:
 			}
 			if (getenv("IOKITD_TRACE"))
 			{
-				char text[2 * 96 + 1] = "";
-				for (uint32_t i = 0; i < size - 8 && i < 96; i++)
+				// (a render pass's descriptor in full: 584 bytes)
+				char text[2 * 600 + 1] = "";
+				for (uint32_t i = 0; i < size - 8 && i < (command == 0x1a ? 600u : 96u); i++)
 					snprintf(text + 2 * i, 3, "%02x", stream[at + 8 + i]);
 				fprintf(stderr, "iokitd: GPU command 0x%x, %u bytes: %s\n", command, size - 8, text);
 			}
