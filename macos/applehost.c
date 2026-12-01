@@ -2326,11 +2326,13 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			// the sandbox: none here. A program that applies its profile (and stops if it cannot) is told it has.
 			// (not its call 4, a process's container: "it has one, with no path" is what success with nothing written
 			// says to dirhelper, which then answers no directory at all, and WindowServer ends for want of one)
-			if (ret == -45 /* ENOTSUP */ && args[0] && strcmp((const char*) args[0], "Sandbox") == 0 && args[1] != 4)
+			// (Darling answers some of the policy's calls itself, with 0 and nothing written: those come here too)
+			if ((ret == -45 /* ENOTSUP */ || ret == 0) && args[0] && strcmp((const char*) args[0], "Sandbox") == 0 && args[1] != 4)
 			{
 				ret = 0;
 				// (its calls 0 and 1 apply a profile to this process; call 2 asks whether a process may do something,
-				// 0 for yes, and with no operation named, whether the process (the second word) is in a sandbox at all, 1 for yes.
+				// 0 for yes, and with no operation named, whether the process (the second word) is in a sandbox at all,
+				// 1 for yes.
 				// libxpc ends an XPC service whose bundle asks for a sandbox and that is not in one after applying
 				// it ("XPC service requested sandbox, but is not sandboxed!"): the wallpaper's and the widgets'
 				// extensions. So a process that applied a profile says it is in one.)
