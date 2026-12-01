@@ -1103,6 +1103,15 @@ private:
 		d.depth = *(const uint32_t*) (packed + 0xf);
 		d.mipmapLevelCount = *(const uint16_t*) (packed + 0x13);
 		d.sampleCount = *(const uint16_t*) (packed + 0x15);
+		// (one sample at the host, which draws no multisampled pass: see hostPass)
+		if (d.sampleCount > 1)
+		{
+			d.sampleCount = 1;
+			if (d.textureType == 4)
+				d.textureType = 2; // 2DMultisample -> 2D
+			else if (d.textureType == 8)
+				d.textureType = 3; // 2DMultisampleArray -> 2DArray
+		}
 		d.arrayLength = *(const uint16_t*) (packed + 0x17);
 		d.swizzle = *(const uint32_t*) (packed + 0x23);
 		return d;
@@ -1353,7 +1362,7 @@ private:
 		uint32_t vertex = described.number(1, 0), fragment = described.number(2, 0);
 		pipeline.vertexFunction = vertex ? m_hostBase | kHostFunction | vertex : 0;
 		pipeline.fragmentFunction = fragment ? m_hostBase | kHostFunction | fragment : 0;
-		pipeline.rasterSampleCount = described.number(4, 1);
+		pipeline.rasterSampleCount = 1; // (described.number(4, 1) at the program: see hostPass)
 		pipeline.alphaToCoverage = described.number(5, 0);
 		pipeline.alphaToOne = described.number(6, 0);
 		pipeline.rasterizationEnabled = described.number(7, 1);
@@ -1575,7 +1584,12 @@ private:
 			pass.color[i].slice = *(const uint16_t*) (attachment + 10);
 			if (resolve && m_hostTextures.count(resolve))
 			{
-				pass.color[i].resolveTexture = m_hostBase | kHostTexture | resolve;
+				// (The host draws no multisampled pass: "not built". Every texture is made there with one sample
+				// (described) and every pipeline for one, and what would be resolved is drawn straight into the
+				// texture it resolves into: the same picture without its smoothed edges.)
+				pass.color[i].texture = m_hostBase | kHostTexture | resolve;
+				pass.color[i].level = pass.color[i].slice = 0;
+				pass.color[i].storeAction = 1;
 				hostDrawnInto(resolve);
 			}
 			else if (pass.color[i].storeAction == 2 || pass.color[i].storeAction == 3)
