@@ -1682,6 +1682,21 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		ret = session;
 		break;
 	}
+	case 126: // setreuid(real, effective)
+	case 127: // setregid(real, effective)
+	{
+		// (sudo and su use them; the emulation has only setuid/seteuid and setgid/setegid.) The effective ID is set;
+		// with both the same, both are (setuid/setgid as root set all three). A real ID alone is left as it is.
+		uint32_t real = (uint32_t) args[0], effective = (uint32_t) args[1];
+		ret = 0;
+		if (effective != (uint32_t) -1)
+		{
+			long one[9] = { effective };
+			ret = bsd(real == effective ? (nr == 126 ? 23 /* setuid */ : 181 /* setgid */)
+				: (nr == 126 ? 183 /* seteuid */ : 182 /* setegid */), one);
+		}
+		break;
+	}
 	case 46: // sigaction(signal, new, old)
 		// SIGSYS is how every system call of the program gets here: a handler of the program's own for it (LLVM's
 		// tools set one for each signal that ends a program, so clang and swiftc do) must not replace this one, or the
