@@ -1573,8 +1573,18 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	long ret;
 	if (nr == 374 || nr == 375) // kevent_qos, kevent_id: the changes asked for
 		note_source_changes((const struct kevent_qos*) args[1], args[2]);
-	if (nr == 374 || nr == 375)
+	// (kevent_qos, kevent_id: a copy of the changes is converted, where they fit, not the program's own list: a call
+	// that is interrupted is made again with the same list, and a list converted twice is 42 times late)
+	uint64_t timer_changes[16 * 9];
+	if ((nr == 374 || nr == 375) && args[1] && args[2] > 0)
+	{
+		if (args[2] <= 16)
+		{
+			memcpy(timer_changes, (const void*) args[1], (size_t) args[2] * 72);
+			args[1] = (long) timer_changes;
+		}
 		timers_to_nanoseconds((void*) args[1], args[2]);
+	}
 	// (workq_kernreturn: the changes a workqueue thread hands back as it returns, WQOPS_THREAD_KEVENT_RETURN and
 	// WQOPS_THREAD_WORKLOOP_RETURN: libdispatch arms its timers this way)
 	if (nr == 368 && (args[0] == 0x40 || args[0] == 0x100))
@@ -2444,6 +2454,14 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		else if (ret > 0)
 			mc->x[1] = 0;
+		break;
+	case 116: // gettimeofday(time, zone, the mach time of that moment)
+		// XNU says both clocks at once, and libdispatch's timer thread takes this mach time for "now" when it
+		// wakes: in the program's ticks (see apple_ticks). In nanoseconds every timer on the uptime and the
+		// continuous clock looked long overdue and ran at once.
+		ret = bsd(nr, args);
+		if (ret >= 0 && args[2])
+			*(uint64_t*) args[2] = apple_ticks(mach_absolute_time());
 		break;
 	default:
 		// (Process 1's stderr used to be pointed at the trace around the calls a thread waits in, to catch what the
