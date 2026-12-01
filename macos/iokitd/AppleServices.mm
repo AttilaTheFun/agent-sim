@@ -1488,6 +1488,14 @@ private:
 				fprintf(stderr, "iokitd: GPU pass: color %d is texture %u, which is not at the host\n", i, reference);
 			if (reference == 0 || !m_hostTextures.count(reference))
 				continue;
+			if (formatHasDepth(m_formats[reference]) || formatHasStencil(m_formats[reference]))
+			{
+				// (no color: the host would refuse the pass for it. Why the plugin names such a texture here is
+				// not known yet.)
+				if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: GPU pass: color %d is texture %u of format %u, a depth or stencil texture: left out\n", i, reference, m_formats[reference]);
+				continue;
+			}
 			pass.color[i].texture = m_hostBase | kHostTexture | reference;
 			pass.color[i].loadAction = actions & 0xffff;
 			pass.color[i].storeAction = actions >> 16;
