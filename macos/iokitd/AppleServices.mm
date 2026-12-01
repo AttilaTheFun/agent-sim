@@ -1057,7 +1057,14 @@ private:
 			fprintf(stderr, "iokitd: GPU submit: its second memory, %u (%zu bytes): %s\n", *(const uint32_t*) (submitted + 4),
 				second != m_memory.end() ? second->second.size : (size_t) 0, text);
 		}
-		execute(*(const uint32_t*) submitted);
+		// (How many command buffers' entries the memory holds for this submission is in the record's second memory,
+		// IOGPU's list of the first one's segments: an ID, 1, a word, the header's place and length; then the ID
+		// again and the number of entries, at +0x20. Entries of earlier, longer submissions stay behind them in
+		// the memory: run again on every submission, they drew old frames into textures whose numbers had since
+		// been given to others, a stencil texture as a pass's color among them.)
+		auto second = m_memory.find(kMemoryShared + *(const uint32_t*) (submitted + 4));
+		uint32_t entries = second != m_memory.end() && second->second.size >= 0x24 ? *(const uint32_t*) (second->second.bytes + 0x20) : UINT32_MAX;
+		execute(*(const uint32_t*) submitted, entries);
 		uint64_t now = mach_absolute_time();
 		uint64_t scheduled[5] = { *(const uint64_t*) (submitted + 0x10), now, now, 0, 0 };
 		uint64_t completed[5] = { *(const uint64_t*) (submitted + 0x18), now, now, 0, 0 };
@@ -1723,7 +1730,7 @@ private:
 
 	// What a submission names: the shared memory its commands are in. The memory begins with a header entry (0xf),
 	// then one entry (0x10000) for each command buffer.
-	void execute(uint32_t commandMemory)
+	void execute(uint32_t commandMemory, uint32_t entries)
 	{
 		auto found = m_memory.find(kMemoryShared + commandMemory);
 		if (found == m_memory.end())
@@ -1744,6 +1751,8 @@ private:
 				break;
 			if (type == 0x10000 && length >= 12)
 			{
+				if (entries-- == 0)
+					break;
 				// A command buffer's commands, in pieces: each a resource and how much of it is written. They are one
 				// stream: a command that does not fit the end of a piece goes on in the next, after that piece's own
 				// 8 bytes. Read piece by piece, every piece but the first began somewhere inside a command, and what
