@@ -2303,7 +2303,11 @@ private:
 	{
 		auto found = m_memory.find(kMemoryNotificationQueues + number);
 		if (found == m_memory.end())
+		{
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: no notification queue %u: a notification of %u bytes is not sent\n", number, size);
 			return;
+		}
 		uint32_t* header = (uint32_t*) found->second.bytes;
 		uint8_t* entries = found->second.bytes + 12;
 		uint32_t queueSize = header[0], head = __atomic_load_n(&header[1], __ATOMIC_ACQUIRE), tail = header[2];
@@ -2326,7 +2330,11 @@ private:
 				newTail = entrySize;
 			}
 			else
+			{
+				if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: notification queue %u is full: a notification is not sent\n", number);
 				return;
+			}
 		}
 		else if (head - tail > entrySize)
 		{
@@ -2335,17 +2343,25 @@ private:
 			newTail = tail + entrySize;
 		}
 		else
+		{
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: notification queue %u is full: a notification is not sent\n", number);
 			return;
+		}
 		__atomic_store_n(&header[2], newTail, __ATOMIC_RELEASE);
 		auto port = m_notificationPorts.find(number);
-		if (tail == head && port != m_notificationPorts.end())
+		// (A wake for every entry, not only for the first of an empty queue: the head read above is old by now, and a
+		// reader that emptied the queue since and went to wait would never hear of this entry. Seen as an icon
+		// agent waiting for good in -[_MTLCommandBuffer waitUntilCompleted], and every icon a placeholder. A port
+		// that already holds a wake does not take another, which is as well.)
+		if (port != m_notificationPorts.end())
 		{
 			mach_msg_header_t message = {};
 			message.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
 			message.msgh_size = sizeof(message);
 			message.msgh_remote_port = port->second;
 			kern_return_t sent = mach_msg(&message, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(message), 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
-			if (getenv("IOKITD_TRACE") && sent != KERN_SUCCESS)
+			if (getenv("IOKITD_TRACE") && sent != KERN_SUCCESS && sent != MACH_SEND_TIMED_OUT)
 				fprintf(stderr, "iokitd: notification queue %u: its port did not take the message: 0x%x\n", number, sent);
 		}
 	}
