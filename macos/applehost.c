@@ -3259,6 +3259,30 @@ static long audit_spawn(long nr, long* args)
 			(const char*) args[1], arguments && arguments[0] && arguments[1] ? arguments[1] : "",
 			description && description[0] >= 2 && description[1] ? *(const uint16_t*) description[1] : 0,
 			description ? (int) description[4] : 0, session);
+		// the description's (size, pointer) pairs: attributes, file actions, port actions, then the newer ones
+		for (int i = 0; description && i < 12; i++)
+			if (description[2 * i] || description[2 * i + 1])
+				LOG("applehost[%d]:   description %d: %llu bytes at 0x%llx\n", trace_pid, i,
+					(unsigned long long) description[2 * i], (unsigned long long) description[2 * i + 1]);
+		if (description && description[0] && description[1])
+		{
+			const uint32_t* words = (const uint32_t*) description[1];
+			for (uint64_t i = 0; i + 8 <= description[0] / 4 && i < 96; i += 8)
+				LOG("applehost[%d]:   attributes +%llu: %x %x %x %x %x %x %x %x\n", trace_pid, (unsigned long long) i * 4,
+					words[i], words[i + 1], words[i + 2], words[i + 3], words[i + 4], words[i + 5], words[i + 6], words[i + 7]);
+		}
+		if (description && description[2] >= 8 && description[3])
+		{
+			// file actions: allocated and used counts, then 1040 bytes each (type, descriptor, then a path or more)
+			const int32_t* actions = (const int32_t*) description[3];
+			LOG("applehost[%d]:   %d file actions in %llu bytes\n", trace_pid, actions[1], (unsigned long long) description[2]);
+			for (int i = 0; i < actions[1] && i < 16; i++)
+			{
+				const int32_t* action = (const int32_t*) ((const char*) actions + 8 + (size_t) i * 1040);
+				LOG("applehost[%d]:   file action: type %d descriptor %d: %x %x %x \"%.80s\"\n", trace_pid, action[0], action[1],
+					action[2], action[3], action[4], (const char*) (action + 4));
+			}
+		}
 	}
 	if (!session || !environment)
 		return bsd(nr, args);
