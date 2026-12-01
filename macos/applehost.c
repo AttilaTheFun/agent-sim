@@ -1971,6 +1971,16 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				break;
 			}
 		}
+		if (args[1] == 17 && args[2] && (uint64_t) args[3] >= 4)
+		{
+			// (operation 17, the validation category: who vouched for the signature. 1 is the platform's own, which
+			// is all that runs here. secinitd asks it of a sandboxed program that registers with it, and answered
+			// "CodeSignatureError" when the call was unknown: WallpaperAgent and every other App Sandbox program
+			// then stopped in libsecinit before its main.)
+			*(uint32_t*) args[2] = 1;
+			ret = 0;
+			break;
+		}
 		ret = bsd(nr, args);
 		break;
 	case 357: // getaudit_addr(info, length)
