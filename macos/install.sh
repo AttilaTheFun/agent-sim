@@ -167,6 +167,24 @@ s = s.replace(old, """	if (getenv("DARLING_LOWER_PATH") != NULL)
 """ + old, 1)
 open(p, "w").write(s)
 PY
+# darlingserver: a new prefix over another root (DARLING_LOWER_PATH) is not given a copy of every directory of
+# Darling's own tree. Those directories lay in the writable layer over whatever Apple's root has at the same path,
+# and where that is a link (/System/Library/PrivateFrameworks/MobileDevice.framework and two more are links into
+# /Library/Apple) an empty directory took its place: "dyld: Library not loaded: .../MobileDevice.framework/
+# Versions/A/MobileDevice" for whatever links to it (Xcode's CoreDevice, and so actool).
+grep -q "another root has its own directories" "$D/src/external/darlingserver/src/darlingserver.cpp" || python3 - "$D/src/external/darlingserver/src/darlingserver.cpp" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = """static bool mirrorDirectoriesIntoPrefix(int prefixFd, uid_t uid, gid_t gid) {
+"""
+assert old in s
+s = s.replace(old, old + """	// (another root has its own directories: nothing of Darling's tree is mirrored over them)
+	if (getenv("DARLING_LOWER_PATH") != NULL)
+		return true;
+""", 1)
+open(p, "w").write(s)
+PY
 # darlingserver's XNU: mach_ports_register takes a port whose receive right is immovable, as today's XNU does
 # (launchd makes its bootstrap port so, then registers it; the older check refused it and launchd aborted)
 sed -i 's/if (IP_VALID(ports\[i\]) \&\& (ports\[i\]->ip_immovable_receive || ports\[i\]->ip_immovable_send)) {/if (IP_VALID(ports[i]) \&\& ports[i]->ip_immovable_send) {/' "$D/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_tt.c"
