@@ -2327,7 +2327,23 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			// (not its call 4, a process's container: "it has one, with no path" is what success with nothing written
 			// says to dirhelper, which then answers no directory at all, and WindowServer ends for want of one)
 			if (ret == -45 /* ENOTSUP */ && args[0] && strcmp((const char*) args[0], "Sandbox") == 0 && args[1] != 4)
+			{
 				ret = 0;
+				// (its call 5 issues an extension: a token, a string that lets another process past its sandbox for
+				// one path or service. What is asked: the class, the type, the path or name, flags, then the buffer
+				// (0x3ff0 bytes, not cleared) for the token. With no sandbox a token opens nothing and needs to
+				// prove nothing, but it must be there: secinitd sends a program the token of its container, and
+				// libsecinit stops a program whose reply has none. Written in the kernel's form, the hash zero.)
+				const uint64_t* asked = (const uint64_t*) args[2];
+				if (args[1] == 5 && asked && asked[4])
+				{
+					const char* class = asked[0] ? (const char*) asked[0] : "";
+					const char* what = asked[1] != 3 && asked[2] ? (const char*) asked[2] : "";
+					snprintf((char*) asked[4], 0x3ff0,
+						"%064d;00;00000000;00000000;00000000;%016zx;%s;01;01000004;0000000000000002;01;%s",
+						0, strlen(class), class, what);
+				}
+			}
 			// Quarantine (the policy behind downloaded files' flags): not a policy that Darling has; nothing is
 			// quarantined here, and cfprefsd ends when asking fails.
 			if (ret == -103 /* ENOPOLICY */ && args[0] && strcmp((const char*) args[0], "Quarantine") == 0)
