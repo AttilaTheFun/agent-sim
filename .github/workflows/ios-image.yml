@@ -29,6 +29,9 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
+        with:
+          # The image copies this checkout (COPY .): no job token may stay in its .git/config.
+          persist-credentials: false
       # Darling's build needs ~15 GB at its peak; the runner keeps ~14 GB free until its preinstalled SDKs go
       - name: Room for Darling's build
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost && df -h /
