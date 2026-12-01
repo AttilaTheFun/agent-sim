@@ -790,7 +790,11 @@ public:
 				// (what kind of thing of Metal's the resource is, and the plugin's reference for it: 1 a buffer; 2 a
 				// texture; 6 a texture that is an IOSurface, whose ID is at +0x38 and whose description at +0x7c)
 				uint32_t kind = *(const uint32_t*) (asked + 0x58), reference = *(const uint32_t*) (asked + 0x5c);
-				if (kind == 1)
+				// (13: a buffer too, the one a compute pipeline's limits are answered into when the pipeline is
+				// CoreImage's or CMPhoto's own. Not taken for one, the answer went nowhere, the kernel that turns a
+				// decoded HEIF picture's planes into colors was dispatched over 0 by 0 threads, and the picture
+				// was black.)
+				if (kind == 1 || kind == 13)
 					m_buffers[reference] = number;
 				else if (kind == 6 && arguments->structureInputSize >= 0x7c + 39)
 					hostSurfaceTexture(reference, *(const uint32_t*) (asked + 0x38), asked + 0x7c);
