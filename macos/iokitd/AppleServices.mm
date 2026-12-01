@@ -1593,8 +1593,8 @@ private:
 				break;
 			if (getenv("IOKITD_TRACE"))
 			{
-				char text[2 * 32 + 1] = "";
-				for (uint32_t i = 0; i < size - 8 && i < 32; i++)
+				char text[2 * 96 + 1] = "";
+				for (uint32_t i = 0; i < size - 8 && i < 96; i++)
 					snprintf(text + 2 * i, 3, "%02x", stream[at + 8 + i]);
 				fprintf(stderr, "iokitd: GPU command 0x%x, %u bytes: %s\n", command, size - 8, text);
 			}
@@ -1895,6 +1895,29 @@ private:
 				uint32_t reference = *(const uint32_t*) (stream + at + 8);
 				uint64_t state = reference ? m_hostBase | kHostDepthStencil | reference : 0;
 				commands.command(vkmtl::kRenderDepthStencil, &state, 8), count++;
+			}
+			else if (to && inPass && command == 0x77 && size - 8 >= 8)
+			{
+				// setStencilReferenceValue, front and back: what a stencil test compares with. Without it every
+				// test is against 0, and what CoreAnimation clips to a mask (icons, widgets) is clipped away.
+				commands.command(vkmtl::kRenderStencilReference, stream + at + 8, 8);
+				count++;
+			}
+			else if (to && inPass && command == 0x65 && size - 8 >= 16)
+			{
+				commands.command(vkmtl::kRenderBlendColor, stream + at + 8, 16); // setBlendColorRed:green:blue:alpha:
+				count++;
+			}
+			else if (to && command >= 0x12c && command <= 0x143)
+			{
+				// A blit encoder's commands (copies between textures and buffers, mipmaps, fills): another encoder,
+				// so the pass before it is over. What they copy is not copied at the host yet; left in a render
+				// pass, the small records that go with them were read as draws (primitives no Metal has).
+				if (inPass)
+					commands.command(vkmtl::kRenderEnd, nullptr, 0), count++;
+				if (inCompute)
+					commands.command(vkmtl::kComputeEnd, nullptr, 0), count++;
+				inPass = inCompute = false;
 			}
 			else if (to && inPass && command == 0x7 && size - 8 >= 12)
 			{
