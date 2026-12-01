@@ -1793,6 +1793,10 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				bool root = strcmp(fs + 88, "/") == 0;
 				if (root != (pass == 0) || strncmp(fs + 88, "/Volumes/SystemRoot", 19) == 0)
 					continue;
+				// (Linux's /proc, which Darling mounts in the container: no volume of a Mac's. fseventsd took it for
+				// one, could not make its event log there and never finished starting.)
+				if (strcmp(fs + 88, "/proc") == 0)
+					continue;
 				if (strcmp(fs + 1112, "/dev/overlay") == 0 || strcmp(fs + 1112, "overlay") == 0 || strcmp(fs + 72, "overlay") == 0)
 				{
 					memset(fs + 1112, 0, 1024);
