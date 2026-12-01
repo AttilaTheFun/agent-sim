@@ -1498,7 +1498,7 @@ index 0000000..fd044b2
 +
 +#endif // NETWORK_TCPINFO_H
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
-index 0ba2843..3eaff7b 100644
+index 0ba2843..69d87ef 100644
 --- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
 +++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
 @@ -1,353 +1,325 @@
@@ -4041,7 +4041,7 @@ index bd94ac7..0110c12 100644
  	int linux_signum = signum_bsd_to_linux(signum);
  	if (linux_signum <= 0)
 diff --git a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
-index 347aee58..20ceba73 100644
+index 347aee5..20ceba7 100644
 --- a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
 +++ b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
 @@ -562,7 +562,7 @@ static void install_sigexc_handler(int linux_signum, bool restart, bool onstack)
@@ -10994,7 +10994,7 @@ index 95c5cd0..7ee520e 100644
  }
 +
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
-index 363e7eb..2025fb2 100644
+index 363e7eb..34f694e 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
 @@ -3,9 +3,8 @@
@@ -17458,10 +17458,24 @@ index a66d76a..738959b 100644
  		ret = errno_linux_to_bsd(ret);
  
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
-index 5aa6771..5090e7e 100644
+index 5aa6771..fb3771f 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
-@@ -142,7 +142,13 @@ long sys_mincore(void* addr, unsigned long len, unsigned char* vec)
+@@ -71,8 +71,12 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
+ 
+ 	// if (flags & MAP_32BIT)
+ 	// 	linux_flags |= LINUX_MAP_32BIT;
++	// x86Sim: XNU keeps no commit account, so an anonymous mapping of any size succeeds and costs memory only as its
++	// pages are touched. Linux's default heuristic (vm.overcommit_memory = 0) refuses a writable private mapping
++	// larger than the machine's memory and swap unless it is MAP_NORESERVE: WebKit's WebContent reserves its
++	// Gigacage (more than a small machine has) when it starts and traps when that fails, so a WKWebView stayed empty.
+ 	if (flags & MAP_ANON)
+-		linux_flags |= LINUX_MAP_ANONYMOUS;
++		linux_flags |= LINUX_MAP_ANONYMOUS | LINUX_MAP_NORESERVE;
+ 	if (flags & MAP_FIXED)
+ 		linux_flags |= LINUX_MAP_FIXED;
+ 	if (flags & MAP_FIXED_NOREPLACE)
+@@ -142,7 +146,13 @@ long sys_mincore(void* addr, unsigned long len, unsigned char* vec)
  {
  	int ret;
  
@@ -19782,7 +19796,7 @@ index c8f2499..d4cfd62 100644
 +	#endif
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
-index 2ecf2fd3..1fa0569d 100644
+index 2ecf2fd..1fa0569 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
 @@ -67,6 +67,9 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
@@ -21524,7 +21538,7 @@ index 08da091..3c2ec1e 100644
 -	return count;
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
-index d5733d2..e8d9ad2 100644
+index d5733d2..c7c9dea 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
 @@ -1,4 +1,6 @@
@@ -21768,7 +21782,7 @@ index d5733d2..e8d9ad2 100644
  kern_return_t _kernelrpc_mach_vm_map_trap_impl(
  				mach_port_name_t target,
  				mach_vm_offset_t *address,
-@@ -347,36 +533,38 @@ kern_return_t _kernelrpc_mach_vm_map_trap_impl(
+@@ -347,36 +533,39 @@ kern_return_t _kernelrpc_mach_vm_map_trap_impl(
  	if (cur_protection & VM_PROT_EXECUTE)
  		prot |= PROT_EXEC;
  
@@ -21799,7 +21813,8 @@ index d5733d2..e8d9ad2 100644
 +	else if (!(flags & VM_FLAGS_ANYWHERE) && !(flags & VM_FLAGS_OVERWRITE))
 +	{
 +		long r = LINUX_SYSCALL6(__NR_mmap, *address, size, prot_to_linux(prot),
-+			LINUX_MAP_PRIVATE | LINUX_MAP_ANONYMOUS | 0x100000 /* LINUX_MAP_FIXED_NOREPLACE */, -1, 0);
++			LINUX_MAP_PRIVATE | LINUX_MAP_ANONYMOUS | 0x4000 /* LINUX_MAP_NORESERVE, as sys_mmap */
++			| 0x100000 /* LINUX_MAP_FIXED_NOREPLACE */, -1, 0);
 +		if (r == -LINUX_EEXIST || r == -LINUX_ENOMEM)
 +			return KERN_NO_SPACE;
 +		if ((unsigned long)r > (unsigned long)-4096)
@@ -21832,7 +21847,7 @@ index d5733d2..e8d9ad2 100644
  		return KERN_NO_SPACE;
  	}
  	
-@@ -678,6 +866,52 @@ kern_return_t _kernelrpc_mach_port_type_impl(
+@@ -678,6 +867,52 @@ kern_return_t _kernelrpc_mach_port_type_impl(
  	return code;
  };
  
@@ -21885,7 +21900,7 @@ index d5733d2..e8d9ad2 100644
  kern_return_t macx_swapon_impl(
  				uint64_t filename,
  				int flags,
-@@ -837,17 +1071,23 @@ kern_return_t pid_for_task_impl(
+@@ -837,17 +1072,23 @@ kern_return_t pid_for_task_impl(
  	return code;
  }
  
@@ -21918,7 +21933,7 @@ index d5733d2..e8d9ad2 100644
  }
  
  mach_port_name_t mk_timer_create_impl(void)
-@@ -883,6 +1123,18 @@ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
+@@ -883,6 +1124,18 @@ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
  	return code;
  }
  
