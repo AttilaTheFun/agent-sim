@@ -986,6 +986,22 @@ public:
 					hostDepthStencil(reference, (const uint32_t*) (asked + 0x10));
 			}
 			break;
+		case 29:
+			// Several command buffers submitted at once, or one whose record is longer than 64 bytes (IOGPU's
+			// IOGPUCommandQueueSubmitCommandBuffers takes the trap for one short record only): the queue, a
+			// word, how many and a record's size as scalars, the records one after another as the bytes. Left
+			// unanswered, none of them ran and none was reported done: two threads compiling CoreImage kernels
+			// at once (an icon agent drawing its first icon) waited in -[_MTLCommandBuffer waitUntilCompleted] for
+			// good, and every icon was the placeholder.
+			if (arguments->scalarInputCount >= 4 && arguments->structureInput && in[3] >= 0x20)
+			{
+				const uint8_t* records = (const uint8_t*) arguments->structureInput;
+				for (uint64_t i = 0; i < in[2] && (i + 1) * in[3] <= arguments->structureInputSize; i++)
+					submit((uint32_t) in[0], records + i * in[3], (uint32_t) in[3]);
+				if (arguments->scalarOutputCount >= 1)
+					arguments->scalarOutput[0] = 0;
+			}
+			break;
 		case 28:
 			// a command queue's notifications go to a notification queue
 			if (arguments->scalarInputCount >= 2)
@@ -1001,27 +1017,7 @@ public:
 			// yet: both notifications go out at once, with the time.
 			arguments->structureOutputSize = 0;
 			consumeDirtyRing();
-			const uint8_t* submitted = (const uint8_t*) arguments->structureInput;
-			if (submitted && arguments->structureInputSize >= 0x20)
-			{
-				if (getenv("IOKITD_TRACE"))
-				{
-					char text[2 * 96 + 1] = "";
-					for (uint32_t i = 0; i < 96 && i < arguments->structureInputSize; i++)
-						snprintf(text + 2 * i, 3, "%02x", submitted[i]);
-					fprintf(stderr, "iokitd: GPU submit to queue %u, %u bytes: %s\n", (uint32_t) in[0], (uint32_t) arguments->structureInputSize, text);
-				}
-				execute(*(const uint32_t*) submitted);
-				uint64_t now = mach_absolute_time();
-				uint64_t scheduled[5] = { *(const uint64_t*) (submitted + 0x10), now, now, 0, 0 };
-				uint64_t completed[5] = { *(const uint64_t*) (submitted + 0x18), now, now, 0, 0 };
-				uint32_t queue = m_queueNotifications[(uint32_t) in[0]];
-				if (getenv("IOKITD_TRACE"))
-					fprintf(stderr, "iokitd: GPU client %p: queue %u's submission is notified on %u (%s, %s)\n", this, (uint32_t) in[0], queue,
-						m_memory.count(kMemoryNotificationQueues + queue) ? "its memory is there" : "NO MEMORY", m_notificationPorts.count(queue) ? "its port is there" : "NO PORT");
-				notify(queue, scheduled, sizeof(scheduled));
-				notify(queue, completed, sizeof(completed));
-			}
+			submit((uint32_t) in[0], (const uint8_t*) arguments->structureInput, arguments->structureInputSize);
 			break;
 		}
 		case kTrapBase + 258:
@@ -1037,6 +1033,32 @@ public:
 	}
 
 private:
+	// One submitted command buffer: its record names the shared memory its commands are in (the first word), and at
+	// +0x10 and +0x18 holds what the program wants back when the commands are scheduled and when they are done (the
+	// first only if it asked to hear of that: IOGPU counts one notification for a record without it, and calls
+	// what it is sent). Both go out at once, with the time.
+	void submit(uint32_t queueNumber, const uint8_t* submitted, uint32_t size)
+	{
+		if (!submitted || size < 0x20)
+			return;
+		if (getenv("IOKITD_TRACE"))
+		{
+			char text[2 * 96 + 1] = "";
+			for (uint32_t i = 0; i < 96 && i < size; i++)
+				snprintf(text + 2 * i, 3, "%02x", submitted[i]);
+			fprintf(stderr, "iokitd: GPU submit to queue %u, %u bytes: %s\n", queueNumber, size, text);
+		}
+		execute(*(const uint32_t*) submitted);
+		uint64_t now = mach_absolute_time();
+		uint64_t scheduled[5] = { *(const uint64_t*) (submitted + 0x10), now, now, 0, 0 };
+		uint64_t completed[5] = { *(const uint64_t*) (submitted + 0x18), now, now, 0, 0 };
+		uint32_t queue = m_queueNotifications[queueNumber];
+		if (scheduled[0])
+			notify(queue, scheduled, sizeof(scheduled));
+		if (completed[0])
+			notify(queue, completed, sizeof(completed));
+	}
+
 	SharedMemory* region(uint32_t type, size_t size)
 	{
 		auto found = m_memory.find(type);
