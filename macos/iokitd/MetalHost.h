@@ -24,7 +24,7 @@ enum : uint32_t
 {
 	kReply = 0x80000000u,
 	kHello = 1, kBufferNew = 2, kObjectDelete = 3, kTextureNew = 4, kTextureReplace = 5, kTextureGetBytes = 6, kQueueNew = 7, kCommit = 8, kSync = 14,
-	kLibraryNew = 15, kFunctionNew = 16, kSamplerNew = 18, kRenderPipelineNew = 19, kDepthStencilNew = 20, kTextureNewOverBuffer = 21,
+	kLibraryNew = 15, kFunctionNew = 16, kSamplerNew = 18, kRenderPipelineNew = 19, kDepthStencilNew = 20, kTextureNewOverBuffer = 21, kTextureView = 22,
 	kEventCommandBufferDone = 100,
 	kCommandRenderPass = 7, kRenderPipeline = 30, kRenderBuffer = 31, kRenderBytes = 32, kRenderTexture = 33, kRenderSampler = 34,
 	kRenderBufferOffset = 35, kRenderViewport = 36, kRenderScissor = 37, kRenderCull = 38, kRenderWinding = 39, kRenderDraw = 46,

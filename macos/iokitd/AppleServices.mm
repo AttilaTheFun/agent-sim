@@ -882,7 +882,44 @@ public:
 			// for it, its reference, the operation that makes it (0x37) and its size, the reference again, the
 			// buffer's reference, the offset and the bytes a row (64 bits each), then the packed description.
 			// WindowServer draws from such: color ramps, masks, a single pixel of a color.
-			if (arguments->structureInput && arguments->structureInputSize >= 40 + 39)
+			// The same call makes two more kinds, told apart by the operation: 0x1b a view of another texture
+			// (newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:: the texture's reference where the
+			// buffer's is, the format and the type (16 bits each), the levels and the slices as ranges of 64-bit
+			// numbers, the four swizzle channels), which iOS draws from all the time (an sRGB view of an image, one
+			// slice of an atlas); and 0x38 a texture in a heap (the heap's reference, then the packed description):
+			// the host's own, as the heap's memory is nothing the program reads.
+			if (arguments->structureInput && arguments->structureInputSize >= 64 && *(const uint32_t*) ((const uint8_t*) arguments->structureInput + 8) == 0x1b)
+			{
+				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
+				uint32_t reference = *(const uint32_t*) (asked + 4), parent = *(const uint32_t*) (asked + 20);
+				bool taken = false;
+				if (host() && m_hostTextures.count(parent))
+				{
+					hostForgetTexture(reference);
+					uint32_t swizzle = *(const uint32_t*) (asked + 60);
+					vkmtl::Writer made;
+					made.u64(m_hostBase | kHostTexture | reference).u64(m_hostBase | kHostTexture | parent);
+					made.u32(hostFormat(*(const uint16_t*) (asked + 24))).u32(*(const uint16_t*) (asked + 26));
+					made.put(asked + 28, 32);
+					made.u32(swizzle != 0x05040302).u32(swizzle);
+					std::vector<uint8_t> answer;
+					taken = host()->call(vkmtl::kTextureView, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+					if (taken)
+					{
+						m_hostTextures[reference] = true;
+						m_viewOf[reference] = parent;
+					}
+				}
+				if (getenv("IOKITD_TRACE"))
+					fprintf(stderr, "iokitd: GPU texture %u, a view of texture %u (format %u, type %u) at the host: %s\n", reference, parent,
+						*(const uint16_t*) (asked + 24), *(const uint16_t*) (asked + 26), taken ? "made" : m_hostTextures.count(parent) ? "refused" : "its texture is not there");
+			}
+			else if (arguments->structureInput && arguments->structureInputSize >= 24 + 39 && *(const uint32_t*) ((const uint8_t*) arguments->structureInput + 8) == 0x38)
+			{
+				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
+				hostPrivateTexture(*(const uint32_t*) (asked + 4), asked + 24);
+			}
+			else if (arguments->structureInput && arguments->structureInputSize >= 40 + 39)
 			{
 				const uint8_t* asked = (const uint8_t*) arguments->structureInput;
 				uint32_t reference = *(const uint32_t*) (asked + 4);
@@ -1112,6 +1149,7 @@ private:
 		to->send(vkmtl::kObjectDelete, gone.bytes);
 		m_hostTextures.erase(reference);
 		m_hostUploads.erase(reference);
+		m_viewOf.erase(reference);
 	}
 
 	// The format the host keeps a texture of the GPU's own in. Apple's extended-range 10-bit formats (550, alpha
@@ -1146,6 +1184,14 @@ private:
 	// (a texture the host holds a copy of: the program's bytes for it, as they are now)
 	void hostUpload(uint32_t reference)
 	{
+		// (a view's bytes are its texture's)
+		for (int i = 0; i < 4; i++)
+		{
+			auto view = m_viewOf.find(reference);
+			if (view == m_viewOf.end())
+				break;
+			reference = view->second;
+		}
 		auto upload = m_hostUploads.find(reference);
 		if (upload == m_hostUploads.end())
 			return;
@@ -2021,6 +2067,7 @@ private:
 	uint64_t m_hostBase = 0, m_hostCommandBuffers = 0;
 	std::map<uint32_t, bool> m_hostBuffers, m_hostTextures, m_hostFunctions, m_hostPipelines, m_hostSurfaces;
 	std::map<uint32_t, uint32_t> m_buffers; // the plugin's reference for a buffer -> its resource
+	std::map<uint32_t, uint32_t> m_viewOf; // a texture that is a view -> the texture it is a view of
 	std::map<uint32_t, ComputeLimits> m_computeLimits; // a compute pipeline at the host: what it can do
 	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
 	std::map<uint32_t, Upload> m_hostUploads;
