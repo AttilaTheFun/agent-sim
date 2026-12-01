@@ -1434,6 +1434,16 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		else
 			LOG("applehost: bsd %ld (%lx, %lx, %lx, %lx) from %llx\n", nr, args[0], args[1], args[2], args[3], mc->pc - 4);
+			if (nr == 368 && (args[0] == 0x40 || args[0] == 0x100) && args[1])
+			{
+				// (a workqueue thread hands back its changes: the timers libdispatch arms go this way. A timer's
+				// time, beside the clock as the emulation reads it)
+				const uint64_t* list = (const uint64_t*) args[1];
+				for (long i = 0; i < args[2] && i < 8; i++, list += 9)
+					LOG("applehost:   returned: ident 0x%llx filter %d flags 0x%x fflags 0x%x data %lld ext %llu %llu; now %llu\n", (unsigned long long) list[0],
+						(int) (int16_t) list[1], (unsigned) (uint16_t) (list[1] >> 16), (unsigned) (uint32_t) list[3], (long long) list[4],
+						(unsigned long long) list[5], (unsigned long long) list[6], (unsigned long long) mach_absolute_time());
+			}
 			if (nr == 305) // (psynch_cvwait: the mutex's generation, the flags, then the time to wait: seconds, nanoseconds)
 				LOG("applehost:   cvwait: %lx, %lx; %ld s %ld ns\n", args[4], args[5], args[6], args[7]);
 	}
