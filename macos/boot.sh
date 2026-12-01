@@ -9,6 +9,14 @@ export DPREFIX=${DPREFIX:-$HOME/.macos-prefix}
 LOG=$(mktemp /tmp/macos-boot.XXXXXX)
 stop() { for p in $(ps -eo pid,args | awk -v d="darlingserver $DPREFIX" 'index($0, d) && !/awk/ {print $1}'); do kill -9 "$p"; done; }
 stop; sleep 1
+# Linux lends a user 128 inotify instances; the emulation makes one for each watched file's kqueue (a vnode event
+# source of libdispatch). A logged-in desktop gets by; with an iOS simulator's processes beside it the next watch
+# fails ("Too many open files"), which libdispatch takes for a bug in its client and stops the process: the
+# simulator's backboardd, every ten seconds.
+for limit in max_user_instances:65536 max_user_watches:1048576; do
+	f=/proc/sys/fs/inotify/${limit%%:*}
+	[ "$(cat $f 2>/dev/null || echo 0)" -ge "${limit##*:}" ] || echo "${limit##*:}" > $f 2>/dev/null || echo "boot.sh: could not raise $f" >&2
+done
 # The GPU's host for this boot: x86Sim's mtlvk (Metal on Vulkan; Mesa's lavapipe without a GPU), where iokitd sends
 # what Metal draws (macos/iokitd/MetalHost.h). setup-arm64.sh builds it; without it nothing is drawn.
 MTLVK_BIN=${MTLVK:-$HOME/x86sim/linux/mtlvk/target/release/mtlvk}
