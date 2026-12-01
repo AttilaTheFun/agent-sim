@@ -34,11 +34,26 @@ State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
   icons. Synthetic events work (`tools/click.js`, after `tools/grant-events.sh`): a posted click presses an
   alert's button. App Sandbox programs start (secinitd answers them; the wallpaper's and the widgets' extensions
   run).
-- Not there: the wallpaper (WallpaperAgent gets one from its image extension, which decodes the picture; what
-  the extension then draws of it by GPU is black: textures the GPU stand-in does not make), the Dock's app icons, compute
-  passes (blur, glass), window shadows (drawn as opaque black), some stray triangles, real input devices. Two
-  alerts come up at login (an unreadable disk, a missing keychain). About one boot in four ends some 20 s in
-  (every process aborts at once; a zero-byte `core` appears in the prefix: darlingserver, probably).
+- The wallpaper draws when it is a still picture (2026-12-01; the default, a video, stays black). Not there: the
+  Dock's app icons, compute passes (blur, glass), window shadows (drawn as opaque black), some stray triangles,
+  real input devices. Two alerts come up at login (an unreadable disk, a missing keychain). `boot.sh` ends the
+  prefix's darlingserver when its time is up: start one boot at a time (a boot started while an earlier `boot.sh`
+  still waits is ended by it; that was most of what looked like boots dying early).
+- Xcode's command-line tools work (2026-12-01, Xcode 27.2 copied into the root from a Mac: `/Applications/Xcode.app`,
+  `/Library/Developer`, `/Library/Apple`): actool (colours, images, app icons), ibtool (AppKit under `run-init.sh`;
+  iOS under launchd with the simulator runtime), momc, clang, swiftc, the linker, codesign, lipo, xcrun and
+  xcodebuild; programs built there run there. Against Xcode on a Mac, 215 of rules_applecross' 223 ibtool cases
+  come out byte for byte the same (the other 8 need the tvOS and watchOS runtimes), and an asset catalog differs in
+  one byte (the image encoder says "software"). Two set-up steps: `xcodebuild -license accept` (it writes into the
+  prefix), and without launchd `mkdir -p /var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/{C,T,0}`.
+- Apple's iOS simulator boots (2026-12-01): with "iOS 27.2.simruntime" copied to
+  `/Library/Developer/CoreSimulator/Profiles/Runtimes`, `simctl boot` brings a device to Booted and its hundred-odd
+  processes stay up (launchd_sim, backboardd, SpringBoard). Run it as the logged-in user, as on a Mac
+  (`launchctl asuser 501 sudo -u <user> -H env DEVELOPER_DIR=... simctl ...`): as root, the device's shutdown takes
+  the system with it. `simctl io booted screenshot` writes a picture of the right size with nothing in it: what the
+  device draws does not reach its framebuffer yet (compute passes are not run at the host).
+- `sample <process>` works on a hung program (addresses only; `ipsw dyld a2s` on the root's own cache names them),
+  and a fault in the trace names the file and offset of code that is in no cache.
 - The root goes without syspolicyd and biometrickitd (see `make-root.sh` for why).
 
 - The clock is Apple silicon's (2026-12-01): mach time in 24 MHz ticks, timebase 125/3, wherever it crosses to
