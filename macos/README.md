@@ -102,7 +102,8 @@ $U $DEVELOPER_DIR/usr/bin/simctl io booted screenshot /Volumes/SystemRoot/tmp/sa
 with a boot of 300 seconds or more, 400 for a device's first boot (it shows its progress bar for some minutes;
 later boots reach the home screen in about three). `simctl boot` answers in about 20 s.
 
-**Known faults** (2026-12-01). In the simulator: home-screen icons are the generic placeholder (the grid),
+**Known faults** (2026-12-01). In the simulator: home-screen icons are the generic placeholder (the grid; the Mac's
+own icon service draws real icons since command buffers submitted several at once are run),
 the wallpaper is black, the Maps widget is empty (glass, blurs and the Calendar widget draw). No input (touches, keys),
 no app install tried, no audio, tvOS and watchOS not tried. On the Mac side: see the state below (the default
 wallpaper, Dock icons, shadows). FSEvents streams register and deliver nothing. `sudo` works; real passwords at a
