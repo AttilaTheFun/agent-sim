@@ -437,9 +437,12 @@ public:
 		else if (selector == 1 || selector == 14 || selector == 15)
 			return kIOReturnSuccess; // release, the use count up and down: nothing is freed yet
 		else if (selector == 5 || selector == 9 || selector == 11 || selector == 20 || selector == 21 || selector == 22 || selector == 24
-			|| selector == 27 || selector == 33 || selector == 46 || selector == 47)
+			|| selector == 27 || selector == 33 || selector == 46 || selector == 47
+			|| selector == 43 || selector == 45 || selector == 57 || selector == 61)
 			// (what is set on a surface and read by nobody here: its color matrix, values and attachments, whether
-			// it may be purged, who owns it, timestamps, its origin and extents)
+			// it may be purged, who owns it, timestamps, its origin and extents; 43 what a connection says of itself
+			// when it is made, 45 a surface's detach mode, 57 CoreVideo's bridged keys, 61 the list of a surface's
+			// transactions, asked by the simulator's render server for every frame: none are kept, none are listed)
 			return kIOReturnSuccess;
 		if (!surface)
 			return kIOReturnUnsupported;
