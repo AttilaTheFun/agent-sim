@@ -1108,13 +1108,13 @@ private:
 			return;
 		hostForgetTexture(reference);
 		vkmtl::TextureDescription d = described(packed);
-		// (of a texture with mipmap levels the host has the first: the others are the program's to fill, by blits
-		// that are not carried out yet, and a sampler that reached for them would draw nothing)
-		if (d.mipmapLevelCount > 1)
-			d.mipmapLevelCount = 1;
+		// (A texture with mipmap levels is one of the host's own, with all its levels: the program fills the others
+		// by blits and by generateMipmaps, which are done there, and copies out of them (a picture's average color
+		// is its smallest level). Its first level is given the memory's bytes, as below, until something is drawn
+		// or copied into the texture at the host.)
 		std::vector<uint8_t> answer;
 		bool taken = false;
-		if (d.textureType == 2)
+		if (d.textureType == 2 && d.mipmapLevelCount <= 1)
 		{
 			vkmtl::Writer made;
 			made.u64(m_hostBase | kHostTexture | reference).u64(m_hostBase | kHostBuffer | number).put(&d, sizeof(d));
@@ -1153,6 +1153,7 @@ private:
 		m_hostTextures.erase(reference);
 		m_hostUploads.erase(reference);
 		m_viewOf.erase(reference);
+		m_hostDrawn.erase(reference);
 	}
 
 	// The format the host keeps a texture of the GPU's own in. Apple's extended-range 10-bit formats (550, alpha
@@ -1185,6 +1186,19 @@ private:
 				d.pixelFormat, (unsigned long long) d.usage, (unsigned long long) d.width, (unsigned long long) d.height, taken ? "made" : "refused");
 	}
 
+	void hostDrawnInto(uint32_t reference)
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			auto view = m_viewOf.find(reference);
+			if (view == m_viewOf.end())
+				break;
+			reference = view->second;
+		}
+		if (m_hostUploads.count(reference))
+			m_hostDrawn[reference] = true;
+	}
+
 	// (a texture the host holds a copy of: the program's bytes for it, as they are now)
 	void hostUpload(uint32_t reference)
 	{
@@ -1196,6 +1210,9 @@ private:
 				break;
 			reference = view->second;
 		}
+		// (what the host drew or copied into is the host's: the program's memory for it is older)
+		if (m_hostDrawn.count(reference))
+			return;
 		auto upload = m_hostUploads.find(reference);
 		if (upload == m_hostUploads.end())
 			return;
@@ -1497,6 +1514,7 @@ private:
 				continue;
 			}
 			pass.color[i].texture = m_hostBase | kHostTexture | reference;
+			hostDrawnInto(reference);
 			pass.color[i].loadAction = actions & 0xffff;
 			pass.color[i].storeAction = actions >> 16;
 			memcpy(pass.color[i].clear, attachment + 0x1c, sizeof(pass.color[i].clear));
@@ -1930,6 +1948,8 @@ private:
 					if (source && destination)
 					{
 						hostUpload(*(const uint32_t*) a);
+						hostUpload(*(const uint32_t*) (a + 4));
+						hostDrawnInto(*(const uint32_t*) (a + 4));
 						vkmtl::Writer copy;
 						copy.u64(source).u32(places[0]).u32(places[1]).put(a + 8, 48);
 						copy.u64(destination).u32(places[2]).u32(places[3]).put(a + 56, 24);
@@ -1962,6 +1982,7 @@ private:
 					if (of)
 					{
 						hostUpload(*(const uint32_t*) a);
+						hostDrawnInto(*(const uint32_t*) a);
 						commands.command(vkmtl::kBlitMipmaps, &of, 8);
 						count++;
 					}
@@ -2168,6 +2189,7 @@ private:
 	std::map<uint32_t, ComputeLimits> m_computeLimits; // a compute pipeline at the host: what it can do
 	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
 	std::map<uint32_t, Upload> m_hostUploads;
+	std::map<uint32_t, bool> m_hostDrawn; // a texture with uploads that the host has since drawn or copied into
 	struct BufferTexture { uint32_t resource; uint64_t offset, length; };
 	std::map<uint32_t, BufferTexture> m_bufferTextures; // (for the trace: where a texture over a buffer has its bytes)
 	std::map<uint32_t, bool> m_hostSamplers;
