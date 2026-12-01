@@ -1007,7 +1007,7 @@ public:
 						snprintf(text + 2 * i, 3, "%02x", submitted[i]);
 					fprintf(stderr, "iokitd: GPU submit to queue %u, %u bytes: %s\n", (uint32_t) in[0], (uint32_t) arguments->structureInputSize, text);
 				}
-				execute(*(const uint32_t*) submitted, *(const uint32_t*) (submitted + 4));
+				execute(*(const uint32_t*) submitted);
 				uint64_t now = mach_absolute_time();
 				uint64_t scheduled[5] = { *(const uint64_t*) (submitted + 0x10), now, now, 0, 0 };
 				uint64_t completed[5] = { *(const uint64_t*) (submitted + 0x18), now, now, 0, 0 };
@@ -1681,12 +1681,9 @@ private:
 		return true;
 	}
 
-	// What a submission names: the shared memory its commands are in, and how many command buffers. The memory
-	// begins with a header entry (0xf), then one entry (0x10000) for each command buffer. Entries of earlier, longer
-	// submissions stay behind those: read to the first empty one, they were run again on every submission, over
-	// resources the program had since written anew (commands cut short, commands of another frame, blurs that
-	// never got their second kernel).
-	void execute(uint32_t commandMemory, uint32_t commandBuffers)
+	// What a submission names: the shared memory its commands are in. The memory begins with a header entry (0xf),
+	// then one entry (0x10000) for each command buffer.
+	void execute(uint32_t commandMemory)
 	{
 		auto found = m_memory.find(kMemoryShared + commandMemory);
 		if (found == m_memory.end())
@@ -1726,6 +1723,15 @@ private:
 							snprintf(text + 2 * j, 3, "%02x", memory->second.bytes[j]);
 						fprintf(stderr, "iokitd: GPU commands, piece %u of %u: %u bytes of resource %u: %s\n", i + 1, pieces, piece[1], piece[0], text);
 					}
+					// (Entries of earlier, longer submissions stay in the memory behind this one's, and nothing found
+					// so far says how many are this one's: not the header entry, all zeros, and not the trap's second
+					// word. A resource's commands begin with their length: an entry whose length is not that one is
+					// an old entry over a resource written anew since, and running it cut commands short or ran
+					// another frame's. An old entry whose resource is as it was still runs again.)
+					uint64_t written = 0;
+					memcpy(&written, memory->second.bytes, 8);
+					if (written != piece[1])
+						continue;
 					size_t from = stream.empty() ? 0 : 8;
 					stream.insert(stream.end(), memory->second.bytes + from, memory->second.bytes + piece[1]);
 				}
