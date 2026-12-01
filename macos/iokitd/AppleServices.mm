@@ -1000,6 +1000,13 @@ public:
 			const uint8_t* submitted = (const uint8_t*) arguments->structureInput;
 			if (submitted && arguments->structureInputSize >= 0x20)
 			{
+				if (getenv("IOKITD_TRACE"))
+				{
+					char text[2 * 96 + 1] = "";
+					for (uint32_t i = 0; i < 96 && i < arguments->structureInputSize; i++)
+						snprintf(text + 2 * i, 3, "%02x", submitted[i]);
+					fprintf(stderr, "iokitd: GPU submit to queue %u, %u bytes: %s\n", (uint32_t) in[0], (uint32_t) arguments->structureInputSize, text);
+				}
 				execute(*(const uint32_t*) submitted);
 				uint64_t now = mach_absolute_time();
 				uint64_t scheduled[5] = { *(const uint64_t*) (submitted + 0x10), now, now, 0, 0 };
@@ -1684,6 +1691,13 @@ private:
 		for (size_t at = 0; at + 8 <= size; )
 		{
 			uint32_t type = *(const uint32_t*) (commands + at), length = *(const uint32_t*) (commands + at + 4);
+			if (getenv("IOKITD_TRACE"))
+			{
+				char text[2 * 48 + 1] = "";
+				for (size_t i = 0; i < 48 && at + i < size; i++)
+					snprintf(text + 2 * i, 3, "%02x", commands[at + i]);
+				fprintf(stderr, "iokitd: GPU command memory %u (%zu bytes) at %zu: %s\n", commandMemory, size, at, text);
+			}
 			if (type == 0 || length < 8 || at + length > size)
 				break;
 			if (type == 0x10000 && length >= 12)
