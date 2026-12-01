@@ -2629,10 +2629,12 @@ static void sigsys(int sig, void* info, void* uc)
 			mc->x[0] = -1;
 		}
 	}
-	else if (nr == MACH_ARM_TRAP_ABSTIME)
-		mc->x[0] = apple_ticks(mach_absolute_time());
-	else if (nr == MACH_ARM_TRAP_CONTTIME)
-		mc->x[0] = apple_ticks(mach_continuous_time());
+	else if (nr == MACH_ARM_TRAP_ABSTIME || nr == MACH_ARM_TRAP_CONTTIME)
+	{
+		mc->x[0] = apple_ticks(nr == MACH_ARM_TRAP_ABSTIME ? mach_absolute_time() : mach_continuous_time());
+		if (verbose && !trace_terse)
+			LOG("applehost: clock trap %d = %llu (from %llx)\n", nr, mc->x[0], mc->pc - 4);
+	}
 	else if (nr < 0)
 	{
 		long args[9];
