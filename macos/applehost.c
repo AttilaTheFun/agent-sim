@@ -1368,6 +1368,9 @@ static struct own_sysctl
 	{ "kern.initproc_spawned", { 0 }, 4 },
 	{ "kern.iossupportversion", "27.0", 5 },
 	{ "kern.minimalboot", { 0 }, 4 },
+	// (the emulation says 49152 and counts Linux's open files in kern.num_files, the whole machine's: CoreSimulator
+	// then refuses to boot a device, "insufficient system resources". Linux has no such limit to run into.)
+	{ "kern.maxfiles", { 0, 0, 0x40 }, 4 },
 	// the root's own version (set from its SystemVersion.plist when a program starts; the emulation names the
 	// macOS Darling was made for). What `if #available` asks: with an old answer SwiftUI's controlActiveState
 	// setter calls itself until the stack ends (SecurityAgent, as it made the login window).
