@@ -1848,10 +1848,17 @@ private:
 			}
 			else if (to && inCompute && command == 0xd8 && size - 8 >= 8)
 			{
-				// (setImageblockWidth:height: the kernel keeps its data in imageblocks, memory of Apple's tile-based
-				// GPUs alone. The host has none: its dispatches of this pipeline are left out; run there, one wrote
-				// past its memory and the host stopped.)
+				// (setImageblockWidth:height: the size of the kernel's imageblock, memory of Apple's tile-based GPUs that
+				// the host keeps as its threadgroup's. CoreAnimation's blurs and CoreImage's kernels all set one. The host
+				// has to be told: at its 1 by 1, a kernel wrote 32 by 32 cells past the host's memory and stopped it.
+				// A host without the command, x86Sim's mtlvk as it comes, is not sent these kernels' dispatches:
+				// IOKITD_NO_IMAGEBLOCK_KERNELS.)
 				imageblocks = true;
+				if (!getenv("IOKITD_NO_IMAGEBLOCK_KERNELS"))
+				{
+					commands.command(vkmtl::kComputeImageblockSize, stream + at + 8, 8);
+					count++;
+				}
 			}
 			else if (to && inCompute && (command == 0xc8 || command == 0xca) && size - 8 >= 48)
 			{
@@ -1860,7 +1867,6 @@ private:
 				bool empty = false;
 				for (int i = 0; i < 6; i++)
 					empty = empty || dispatch.sizes[i] == 0;
-				// (imageblocks: tried again, 2026-12-01: the blurs and CoreImage's kernels all set a size of them)
 				if (!empty && (!imageblocks || !getenv("IOKITD_NO_IMAGEBLOCK_KERNELS")))
 				{
 					commands.command(vkmtl::kComputeDispatch, &dispatch, sizeof(dispatch));

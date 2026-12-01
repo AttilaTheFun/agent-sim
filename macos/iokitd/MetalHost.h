@@ -35,7 +35,7 @@ enum : uint32_t
 	// of a threadgroup and the static threadgroup memory's length), and a compute pass's commands
 	kComputePipelineNew = 17,
 	kComputeBegin = 10, kComputePipeline = 11, kComputeBuffer = 12, kComputeBytes = 13, kComputeTexture = 14, kComputeSampler = 15,
-	kComputeThreadgroupMemory = 16, kComputeDispatch = 17, kComputeBarrier = 18, kComputeEnd = 20, kComputeBufferOffset = 21,
+	kComputeThreadgroupMemory = 16, kComputeDispatch = 17, kComputeBarrier = 18, kComputeEnd = 20, kComputeBufferOffset = 21, kComputeImageblockSize = 23,
 };
 
 struct Header { uint32_t operation, size; uint64_t sequence; };
