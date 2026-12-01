@@ -571,6 +571,30 @@ if "IOKITD_TRACE" not in s:
 """, 1)
     open(p, "w").write(s)
 PY
+# libkqueue's file watches (EVFILT_VNODE) call inotify by number, and the numbers were x86-64's: on arm64 every watch
+# of a file failed (EINVAL), which libdispatch takes for a bug in its client. The iOS simulator's backboardd watches a
+# file at start and stopped there, every ten seconds. (One for patches/darling-arm64's libkqueue.patch too.)
+python3 - "$D/src/external/libkqueue/src/linux/vnode.c" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+if "VN_NR_inotify_add_watch" not in s:
+    assert s.count("254 /* __NR_inotify_add_watch, x86-64 */") == 2 and s.count("255 /* __NR_inotify_rm_watch, x86-64 */") == 1
+    s = s.replace("254 /* __NR_inotify_add_watch, x86-64 */", "VN_NR_inotify_add_watch")
+    s = s.replace("255 /* __NR_inotify_rm_watch, x86-64 */", "VN_NR_inotify_rm_watch")
+    at = s.index("\nstatic long\nvn_add_watch(") + 1
+    s = s[:at] + """/* Linux's numbers for the two inotify calls made directly (not through Darling's, which would expand the path) */
+#if defined(__aarch64__)
+#define VN_NR_inotify_add_watch 27
+#define VN_NR_inotify_rm_watch 28
+#else
+#define VN_NR_inotify_add_watch 254
+#define VN_NR_inotify_rm_watch 255
+#endif
+
+""" + s[at:]
+    open(p, "w").write(s)
+PY
 cd "$D/build" && ninja system_loader system_kernel mldr darlingserver darling iokitd 2>&1 | grep -E "error|FAILED|warning: unused" | head -15
 # installed by rename: running processes keep the files they mapped
 put() { cp "$1" "$2.new" && mv "$2.new" "$2"; }
