@@ -1688,23 +1688,37 @@ private:
 				break;
 			if (type == 0x10000 && length >= 12)
 			{
+				// A command buffer's commands, in pieces: each a resource and how much of it is written. They are one
+				// stream: a command that does not fit the end of a piece goes on in the next, after that piece's own
+				// 8 bytes. Read piece by piece, every piece but the first began somewhere inside a command, and what
+				// followed was taken for commands (the blurs' second kernels were never dispatched).
 				uint32_t pieces = *(const uint32_t*) (commands + at + 8);
+				std::vector<uint8_t> stream;
 				for (uint32_t i = 0; i < pieces && 12 + 8 * (i + 1) <= length; i++)
 				{
 					const uint32_t* piece = (const uint32_t*) (commands + at + 12 + 8 * i);
-					run(piece[0], piece[1]);
+					auto memory = m_memory.find(kMemoryResources + piece[0]);
+					if (memory == m_memory.end() || piece[1] > memory->second.size || piece[1] < 8)
+						continue;
+					if (getenv("IOKITD_TRACE"))
+					{
+						char text[2 * 32 + 1] = "";
+						for (uint32_t j = 0; j < 32 && j < piece[1]; j++)
+							snprintf(text + 2 * j, 3, "%02x", memory->second.bytes[j]);
+						fprintf(stderr, "iokitd: GPU commands, piece %u of %u: %u bytes of resource %u: %s\n", i + 1, pieces, piece[1], piece[0], text);
+					}
+					size_t from = stream.empty() ? 0 : 8;
+					stream.insert(stream.end(), memory->second.bytes + from, memory->second.bytes + piece[1]);
 				}
+				if (!stream.empty())
+					run(stream.data(), (uint32_t) stream.size());
 			}
 			at += length;
 		}
 	}
 
-	void run(uint32_t resource, uint32_t length)
+	void run(const uint8_t* stream, uint32_t length)
 	{
-		auto found = m_memory.find(kMemoryResources + resource);
-		if (found == m_memory.end() || length > found->second.size)
-			return;
-		const uint8_t* stream = found->second.bytes;
 		MetalHost* to = host();
 		vkmtl::Writer commands;
 		uint32_t count = 0;
