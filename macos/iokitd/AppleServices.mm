@@ -1860,13 +1860,14 @@ private:
 				bool empty = false;
 				for (int i = 0; i < 6; i++)
 					empty = empty || dispatch.sizes[i] == 0;
-				if (!imageblocks && !empty)
+				// (imageblocks: tried again, 2026-12-01: the blurs and CoreImage's kernels all set a size of them)
+				if (!empty && (!imageblocks || !getenv("IOKITD_NO_IMAGEBLOCK_KERNELS")))
 				{
 					commands.command(vkmtl::kComputeDispatch, &dispatch, sizeof(dispatch));
 					count++;
 				}
 				else if (getenv("IOKITD_TRACE"))
-					fprintf(stderr, "iokitd: GPU compute dispatch left out (%s)\n", imageblocks ? "imageblocks" : "an empty size");
+					fprintf(stderr, "iokitd: GPU compute dispatch left out (%s)\n", empty ? "an empty size" : "imageblocks");
 				if (getenv("IOKITD_TRACE"))
 					fprintf(stderr, "iokitd: GPU compute dispatch by %s: %llu x %llu x %llu, a threadgroup %llu x %llu x %llu\n", command == 0xc8 ? "threadgroups" : "threads",
 						(unsigned long long) dispatch.sizes[0], (unsigned long long) dispatch.sizes[1], (unsigned long long) dispatch.sizes[2],
