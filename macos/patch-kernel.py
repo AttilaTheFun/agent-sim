@@ -316,3 +316,33 @@ if '"/.resolve/"' not in s:
 
 """ + old)
     open(p, "w").write(s)
+
+# dup2() of a descriptor onto itself answers that descriptor. Linux on arm64 has only dup3, which refuses the pair
+# (EINVAL); the emulation meant to catch that, but compared the negative result with the positive number, so the
+# error came back. In a posix_spawn's file actions that pair has a meaning of its own: the child keeps the
+# descriptor (its close-on-exec flag is cleared), which is how Xcode's actool hands its output to the asset agent
+# it starts; the spawn failed with "Invalid argument". (One for patches/darling-arm64 too.)
+p = src + "/xnu_syscall/bsd/impl/unistd/dup2.c"
+s = open(p).read()
+if "ret == -LINUX_EINVAL" not in s:
+    old = "		if (ret == LINUX_EINVAL && fd_from == fd_to)\n"
+    assert s.count(old) == 1
+    s = s.replace(old, "		if (ret == -LINUX_EINVAL && fd_from == fd_to)\n")
+    open(p, "w").write(s)
+p = src + "/xnu_syscall/bsd/impl/process/posix_spawn.c"
+s = open(p).read()
+if "onto itself: the child keeps it" not in s:
+    old = """						ret = sys_dup2(act->psfaa_filedes, act->psfaa_dup2args.psfad_newfiledes);
+						if (ret < 0)
+							goto fail;
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, old + """						if (act->psfaa_filedes == act->psfaa_dup2args.psfad_newfiledes)
+						{
+							// onto itself: the child keeps it
+							ret = sys_fcntl_nocancel(act->psfaa_filedes, F_GETFD, 0);
+							if (ret >= 0)
+								sys_fcntl_nocancel(act->psfaa_filedes, F_SETFD, ret & ~FD_CLOEXEC);
+						}
+""")
+    open(p, "w").write(s)
