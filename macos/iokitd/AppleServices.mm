@@ -1007,7 +1007,7 @@ public:
 						snprintf(text + 2 * i, 3, "%02x", submitted[i]);
 					fprintf(stderr, "iokitd: GPU submit to queue %u, %u bytes: %s\n", (uint32_t) in[0], (uint32_t) arguments->structureInputSize, text);
 				}
-				execute(*(const uint32_t*) submitted);
+				execute(*(const uint32_t*) submitted, *(const uint32_t*) (submitted + 4));
 				uint64_t now = mach_absolute_time();
 				uint64_t scheduled[5] = { *(const uint64_t*) (submitted + 0x10), now, now, 0, 0 };
 				uint64_t completed[5] = { *(const uint64_t*) (submitted + 0x18), now, now, 0, 0 };
@@ -1681,7 +1681,12 @@ private:
 		return true;
 	}
 
-	void execute(uint32_t commandMemory)
+	// What a submission names: the shared memory its commands are in, and how many command buffers. The memory
+	// begins with a header entry (0xf), then one entry (0x10000) for each command buffer. Entries of earlier, longer
+	// submissions stay behind those: read to the first empty one, they were run again on every submission, over
+	// resources the program had since written anew (commands cut short, commands of another frame, blurs that
+	// never got their second kernel).
+	void execute(uint32_t commandMemory, uint32_t commandBuffers)
 	{
 		auto found = m_memory.find(kMemoryShared + commandMemory);
 		if (found == m_memory.end())
@@ -1702,6 +1707,8 @@ private:
 				break;
 			if (type == 0x10000 && length >= 12)
 			{
+				if (commandBuffers-- == 0)
+					break;
 				// A command buffer's commands, in pieces: each a resource and how much of it is written. They are one
 				// stream: a command that does not fit the end of a piece goes on in the next, after that piece's own
 				// 8 bytes. Read piece by piece, every piece but the first began somewhere inside a command, and what
