@@ -1715,6 +1715,17 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			ret = 0;
 			break;
 		}
+		if (args[1])
+		{
+			// ... and no handler runs with SIGSYS blocked (sudo's block every signal, sigfillset): a system call
+			// made from inside one would end the process the same way.
+			struct { uint64_t handler, trampoline; uint32_t mask, flags; } without;
+			memcpy(&without, (const void*) args[1], sizeof(without));
+			without.mask &= ~(1u << (12 - 1));
+			long changed[9] = { args[0], (long) &without, args[2], args[3], args[4], args[5], args[6], args[7], args[8] };
+			ret = bsd(nr, changed);
+			break;
+		}
 		ret = bsd(nr, args);
 		break;
 	case 244: // posix_spawn(&pid, path, description, arguments, environment)
