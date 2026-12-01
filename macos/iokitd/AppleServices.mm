@@ -173,6 +173,7 @@ struct AppleSurface
 	struct Plane { uint64_t width, height, offset, bytesPerRow, size; uint32_t bytesPerElement; };
 	uint32_t planeCount;
 	Plane planes[4];
+	void* shared; // the first shared region, mapped here
 };
 
 static std::map<uint32_t, AppleSurface*> gAppleSurfaces;
@@ -212,7 +213,16 @@ static AppleSurface* appleSurfaceCreate(uint32_t width, uint32_t height, uint32_
 		surface->size = 0x4000;
 	void* pixels = nullptr;
 	surface->fd[0] = appleSurfaceFile(surface->size, &pixels);
-	surface->fd[1] = appleSurfaceFile(0x4000, nullptr);
+	// (The first of the two shared regions holds, at +0x2c, whether a texture over the surface may have a pixel of
+	// another size than the surface's element: IOSurfaceAllowsPixelSizeCasting, true unless the surface was made
+	// with IOSurfacePixelSizeCastingAllowed false. Left 0, Metal stopped the program that made a texture of a
+	// two-plane format over a decoded picture's surface: "Pixel format bytes per pixel doesn't match IOSurface
+	// bytes per pixel (size casting disallowed by this IOSurface)", which is how every HEIF picture failed.)
+	void* shared = nullptr;
+	surface->fd[1] = appleSurfaceFile(0x4000, &shared);
+	surface->shared = shared == MAP_FAILED ? nullptr : shared;
+	if (surface->shared)
+		((uint8_t*) surface->shared)[0x2c] = 1;
 	surface->fd[2] = appleSurfaceFile(0x4000, nullptr);
 	surface->fdSize[0] = surface->size;
 	surface->fdSize[1] = surface->fdSize[2] = 0x4000;
@@ -401,6 +411,8 @@ public:
 					to.size = [plane[@"IOSurfacePlaneSize"] unsignedLongLongValue];
 					to.bytesPerElement = [plane[@"IOSurfacePlaneBytesPerElement"] unsignedIntValue];
 				}
+			if (d[@"IOSurfacePixelSizeCastingAllowed"] && ![d[@"IOSurfacePixelSizeCastingAllowed"] boolValue] && surface->shared)
+				((uint8_t*) surface->shared)[0x2c] = 0;
 			if (surface->planeCount)
 			{
 				// (the surface's own row and element are its first plane's: no "bytes a row" is asked for the whole)
