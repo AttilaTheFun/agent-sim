@@ -168,6 +168,11 @@ struct AppleSurface
 	int fd[3];
 	uint64_t fdSize[3];
 	void* pixels;
+	// (a surface of several planes, a video frame's or a picture's being decoded: each plane's size in elements,
+	// where it starts in the surface's memory, its bytes a row and an element)
+	struct Plane { uint64_t width, height, offset, bytesPerRow, size; uint32_t bytesPerElement; };
+	uint32_t planeCount;
+	Plane planes[4];
 };
 
 static std::map<uint32_t, AppleSurface*> gAppleSurfaces;
@@ -236,6 +241,25 @@ static void appleSurfaceRecord(const AppleSurface* surface, void* out, size_t si
 	q[10] = surface->size;
 	q[12] = 0x1010000 | surface->bytesPerElement;
 	q[15] = 0x100000000000042ull;
+	// (the planes: how many at +0x58, then 0x98 bytes each from +0x88: width, height, a word, the offset, the bytes
+	// a row, a word, and the bytes an element with the element's width and height, as the surface's own at +0x60.
+	// Read from IOSurface's own accessors (IOSurfaceClientGetBaseAddressOfPlane and the like), which look at its
+	// copy of the record 0x70 bytes further on. Without them a decoder that works through a two-plane surface,
+	// CMPhoto's for a JPEG, had no second plane, and the picture it made was empty: the wallpaper's.)
+	if (surface->planeCount && size >= 0x88 + surface->planeCount * 0x98)
+	{
+		*(uint32_t*) ((uint8_t*) out + 0x58) = surface->planeCount;
+		for (uint32_t i = 0; i < surface->planeCount; i++)
+		{
+			uint64_t* plane = (uint64_t*) ((uint8_t*) out + 0x88 + i * 0x98);
+			plane[0] = surface->planes[i].width;
+			plane[1] = surface->planes[i].height;
+			plane[3] = surface->planes[i].offset;
+			plane[4] = surface->planes[i].bytesPerRow;
+			plane[5] = surface->planes[i].size;
+			plane[6] = 0x1010000 | surface->planes[i].bytesPerElement;
+		}
+	}
 }
 
 static AppleSurface* gDisplaySurface;
@@ -347,6 +371,26 @@ public:
 			surface = appleSurfaceCreate([d[@"IOSurfaceWidth"] unsignedIntValue], [d[@"IOSurfaceHeight"] unsignedIntValue],
 				[d[@"IOSurfaceBytesPerElement"] unsignedIntValue], [d[@"IOSurfacePixelFormat"] unsignedIntValue],
 				[d[@"IOSurfaceBytesPerRow"] unsignedIntValue], [d[@"IOSurfaceAllocSize"] unsignedLongLongValue]);
+			NSArray* planes = d[@"IOSurfacePlaneInfo"];
+			if ([planes isKindOfClass: [NSArray class]])
+				for (NSDictionary* plane in planes)
+				{
+					if (surface->planeCount >= 4 || ![plane isKindOfClass: [NSDictionary class]])
+						break;
+					AppleSurface::Plane& to = surface->planes[surface->planeCount++];
+					to.width = [plane[@"IOSurfacePlaneWidth"] unsignedLongLongValue];
+					to.height = [plane[@"IOSurfacePlaneHeight"] unsignedLongLongValue];
+					to.offset = [plane[@"IOSurfacePlaneOffset"] unsignedLongLongValue];
+					to.bytesPerRow = [plane[@"IOSurfacePlaneBytesPerRow"] unsignedLongLongValue];
+					to.size = [plane[@"IOSurfacePlaneSize"] unsignedLongLongValue];
+					to.bytesPerElement = [plane[@"IOSurfacePlaneBytesPerElement"] unsignedIntValue];
+				}
+			if (surface->planeCount)
+			{
+				// (the surface's own row and element are its first plane's: no "bytes a row" is asked for the whole)
+				surface->bytesPerRow = (uint32_t) surface->planes[0].bytesPerRow;
+				surface->bytesPerElement = surface->planes[0].bytesPerElement ? surface->planes[0].bytesPerElement : 1;
+			}
 			if (getenv("IOKITD_TRACE"))
 				fprintf(stderr, "iokitd: surface %u asked with %s\n", surface->id, [[[d description] stringByReplacingOccurrencesOfString: @"\n" withString: @" "] UTF8String]);
 			CFRelease(properties);
