@@ -1715,7 +1715,16 @@ private:
 		{
 			uint32_t command = *(const uint32_t*) (stream + at), size = *(const uint32_t*) (stream + at + 4);
 			if (size < 8 || at + size > length)
+			{
+				if (getenv("IOKITD_TRACE") && (command || size))
+				{
+					char text[2 * 160 + 1] = "";
+					for (size_t i = 0; i < 160 && at + i < length; i++)
+						snprintf(text + 2 * i, 3, "%02x", stream[at + i]);
+					fprintf(stderr, "iokitd: GPU commands end at %zu of %u with what is not a command: %s\n", at, length, text);
+				}
 				break;
+			}
 			if (getenv("IOKITD_TRACE"))
 			{
 				char text[2 * 96 + 1] = "";
