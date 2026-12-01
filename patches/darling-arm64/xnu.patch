@@ -19308,7 +19308,22 @@ index e730d15..2921186 100644
  			if (desc->attrp->psa_flags & POSIX_SPAWN_RESETIDS)
  			{
  				sys_setgid(sys_getgid());
-@@ -340,6 +480,9 @@ no_fork:
+@@ -248,7 +388,14 @@ no_fork:
+ 						//__simple_kprintf("duping %d to %d\n", act->psfaa_filedes, act->psfaa_dup2args.psfad_newfiledes);
+ 						ret = sys_dup2(act->psfaa_filedes, act->psfaa_dup2args.psfad_newfiledes);
+ 						if (ret < 0)
+ 							goto fail;
++						if (act->psfaa_filedes == act->psfaa_dup2args.psfad_newfiledes)
++						{
++							// onto itself: the child keeps it (XNU clears its close-on-exec flag)
++							ret = sys_fcntl_nocancel(act->psfaa_filedes, F_GETFD, 0);
++							if (ret >= 0)
++								sys_fcntl_nocancel(act->psfaa_filedes, F_SETFD, ret & ~FD_CLOEXEC);
++						}
+ 						break;
+ 
+ 					case XNU_PSFA_OPEN:
+@@ -340,6 +487,9 @@ no_fork:
  			envp = new_envp;
  		}
  
@@ -19318,7 +19333,7 @@ index e730d15..2921186 100644
  		ret = sys_execve((char*) path, argvp, envp);
  fail:
  		if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
-@@ -363,7 +506,11 @@ fail:
+@@ -363,7 +513,11 @@ fail:
  		// close the writing side
  		close_internal(pipe[1]);
  
@@ -20862,7 +20877,14 @@ index 1f516a4..747df43 100644
  	#if defined(__NR_dup2)
  		ret = LINUX_SYSCALL2(__NR_dup2, fd_from, fd_to);
  	#else		
-@@ -39,12 +46,17 @@ long sys_dup2(int fd_from, int fd_to)
+@@ -33,18 +40,23 @@ long sys_dup2(int fd_from, int fd_to)
+ 		// But we don't really have a choice.
+ 		ret = LINUX_SYSCALL(__NR_dup3, fd_from, fd_to, 0);
+ 
+-		if (ret == LINUX_EINVAL && fd_from == fd_to)
++		if (ret == -LINUX_EINVAL && fd_from == fd_to)
+ 			ret = fd_to;
+ 	#endif
  	if (ret < 0)
  		ret = errno_linux_to_bsd(ret);
  	else {
