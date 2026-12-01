@@ -10994,7 +10994,7 @@ index 95c5cd0..7ee520e 100644
  }
 +
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
-index 363e7eb..34f694e 100644
+index 363e7eb..f751d25 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
 @@ -3,9 +3,8 @@
@@ -11072,7 +11072,7 @@ index 363e7eb..34f694e 100644
  #define WQOPS_QUEUE_NEWSPISUPP  0x10
  #define WQOPS_QUEUE_REQTHREADS  0x20
  #define WQOPS_QUEUE_REQTHREADS2    0x30
-@@ -103,45 +60,99 @@
+@@ -103,45 +60,110 @@
  #define WQ_FLAG_THREAD_TSD_BASE_SET  0x00200000
  #define WQ_FLAG_THREAD_WORKLOOP      0x00400000
  #define WQ_FLAG_THREAD_OUTSIDEQOS    0x00800000
@@ -11154,14 +11154,23 @@ index 363e7eb..34f694e 100644
 +// x86Sim: kevent batches handed to workqueue threads, matched on return by the
 +// events pointer (libpthread passes the same keventlist back). The single
 +// wq_event_pending above gets overwritten by ordinary thread requests.
-+static struct wq_kevent_data* wq_events_inflight[WQ_MAX_THREADS];
++// x86Sim: a batch is in flight from its thread request on, and requests made while every thread is busy
++// wait in wq_pend: as many as wait there can be in flight beyond the threads' own. With room for the threads'
++// only, a batch whose request came while 64 were in flight was not kept, and when its thread handed its list
++// back, the list was taken for the batch of whichever thread had started last: that batch's events were
++// written over with this thread's changes and its workloop marked as no longer serviced, so a second thread
++// was started on it while the first still ran. Maps makes some 500 workloops as it starts: two threads then
++// drained one workloop's batch, which by then held the first one's returned cancellation of a workloop
++// already disposed of, and libdispatch stopped the process ("resurrection of an object").
++#define WQ_INFLIGHT_MAX (WQ_MAX_THREADS * 9)
++static struct wq_kevent_data* wq_events_inflight[WQ_INFLIGHT_MAX];
 +static libsimple_lock_t wq_events_inflight_lock = LIBSIMPLE_LOCK_INITIALIZER;
 +
 +static void wq_event_inflight_add(struct wq_kevent_data* ev)
 +{
 +	int i;
 +	libsimple_lock_lock(&wq_events_inflight_lock);
-+	for (i = 0; i < WQ_MAX_THREADS; i++)
++	for (i = 0; i < WQ_INFLIGHT_MAX; i++)
 +	{
 +		if (wq_events_inflight[i] == NULL)
 +		{
@@ -11170,6 +11179,8 @@ index 363e7eb..34f694e 100644
 +		}
 +	}
 +	libsimple_lock_unlock(&wq_events_inflight_lock);
++	if (i == WQ_INFLIGHT_MAX)
++		__simple_printf("workq: too many kevent batches in flight\n");
 +}
 +
 +static struct wq_kevent_data* wq_event_inflight_take(const void* events)
@@ -11177,7 +11188,7 @@ index 363e7eb..34f694e 100644
 +	struct wq_kevent_data* ev = NULL;
 +	int i;
 +	libsimple_lock_lock(&wq_events_inflight_lock);
-+	for (i = 0; i < WQ_MAX_THREADS; i++)
++	for (i = 0; i < WQ_INFLIGHT_MAX; i++)
 +	{
 +		ev = wq_events_inflight[i];
 +		if (ev != NULL && (ev->events == events || ((const char*) events >= (const char*) ev->events
@@ -11195,7 +11206,7 @@ index 363e7eb..34f694e 100644
  static void rpc_guard(int fd) {
  	guard_entry_options_t options;
  	options.close = __dserver_close_socket;
-@@ -165,350 +176,422 @@ static int extract_wq_flags(int priority) {
+@@ -165,350 +187,433 @@ static int extract_wq_flags(int priority) {
  
  	flags = WQ_FLAG_THREAD_NEWSPI | qos | WQ_FLAG_THREAD_PRIO_QOS;
  
@@ -11431,11 +11442,7 @@ index 363e7eb..34f694e 100644
 -		struct parked_thread* t = TAILQ_FIRST(&workq_parked);
 -
 -		if (t != NULL)
-+		int f;
-+		struct wq_kevent_data* e;
-+		libsimple_lock_lock(&wq_pend_lock);
-+		if (wq_pend_n == 0 || !sem_trydown(&workq_sem))
- 		{
+-		{
 -			TAILQ_REMOVE(&workq_parked, t, entries);
 -			t->flags = a.flags;
 -			t->kevent = a.kevent;
@@ -11451,7 +11458,11 @@ index 363e7eb..34f694e 100644
 -		libsimple_lock_lock(&workq_lock);
 -
 -		if (!created)
--		{
++		int f;
++		struct wq_kevent_data* e;
++		libsimple_lock_lock(&wq_pend_lock);
++		if (wq_pend_n == 0 || !sem_trydown(&workq_sem))
+ 		{
 -			// Give the slot back. The request stays pending and is serviced
 -			// as soon as a worker returns or another request comes in.
 -			untake_request_locked(&a);
@@ -11627,43 +11638,43 @@ index 363e7eb..34f694e 100644
 +			// Resume the thread
 +			sem_up(&thread->sem);
 +			os_unfair_lock_unlock(&workq_parked_lock);
++
++			return;
++		}
  
 -	me.state = 0;
 -	me.flags = 0;
 -	me.kevent = NULL;
 -	TAILQ_INSERT_HEAD(&workq_parked, &me, entries);
-+			return;
-+		}
- 
--	libsimple_lock_unlock(&workq_lock);
 +		os_unfair_lock_unlock(&workq_parked_lock);
  
--	while (__atomic_load_n(&me.state, __ATOMIC_ACQUIRE) == 0)
--	{
--		long result = LINUX_SYSCALL(__NR_futex, &me.state, FUTEX_WAIT, 0, &ts, NULL, 0);
+-	libsimple_lock_unlock(&workq_lock);
 +		// __simple_printf("Spawning a new thread, nevents=%d\n", (wq_event != NULL) ? wq_event->nevents : -1);
 +		if (wq_event != NULL)
 +			wq_event_pending = wq_event;
  
--		// Linux's ETIMEDOUT. EAGAIN means we were just woken, EINTR is a signal
--		// (which starts the timeout over; at worst the thread retires late).
--		if (result == -110)
--			break;
--	}
+-	while (__atomic_load_n(&me.state, __ATOMIC_ACQUIRE) == 0)
+-	{
+-		long result = LINUX_SYSCALL(__NR_futex, &me.state, FUTEX_WAIT, 0, &ts, NULL, 0);
 +		__darling_thread_create(512*1024, pthread_obj_size, wqueue_entry_point_wrapper, 0,
 +				(wq_event != NULL) ? wq_event->events : NULL, flags,
 +				(wq_event != NULL) ? wq_event->nevents : 0,
 +				&callbacks, NULL);
  
--	libsimple_lock_lock(&workq_lock);
+-		// Linux's ETIMEDOUT. EAGAIN means we were just woken, EINTR is a signal
+-		// (which starts the timeout over; at worst the thread retires late).
+-		if (result == -110)
+-			break;
 +		/*if (ret < 0)
 +		{
 +			__simple_printf("Failed to spawn a new thread, err %d\n", -ret);
 +			return ret;
 +		}*/
-+	}
+ 	}
 +}
  
+-	libsimple_lock_lock(&workq_lock);
+-
 -	if (me.state == 0)
 +// x86Sim: XNU runs at most one event manager thread per process (the manager queue and
 +// libdispatch's muxnotes, mach-port/proc/signal knotes shared by several sources, are only
@@ -11771,8 +11782,19 @@ index 363e7eb..34f694e 100644
 +			struct wq_kevent_data* returning = wq_event_inflight_take(keventlist);
 +			if (returning == NULL)
 +			{
-+				returning = wq_event_pending;
-+				wq_event_pending = NULL;
++				// x86Sim: the batch of the last thread started, when the list handed back is not one in flight:
++				// only if the list is that batch's. Any other batch's servicer is still at work: taking it for
++				// returned here wrote this thread's changes over its events and let its workloop be given to a
++				// second thread (see wq_events_inflight).
++				struct wq_kevent_data* last = wq_event_pending;
++				if (last != NULL && (const char*) keventlist >= (const char*) last->events
++						&& (const char*) keventlist < (const char*) (last->events + last->capacity))
++				{
++					returning = last;
++					wq_event_pending = NULL;
++				}
++				else
++					wq_dbg_line("ret-unknown", (long) keventlist, nkevents, (long) last);
 +			}
 +
 +			if (returning != NULL)
@@ -11887,7 +11909,7 @@ index 363e7eb..34f694e 100644
  		case WQOPS_SET_EVENT_MANAGER_PRIORITY:
  		case WQOPS_QUEUE_NEWSPISUPP:
  			return 0;
-@@ -516,16 +599,36 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
+@@ -516,16 +621,36 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
  		{
  			wq_event = (struct wq_kevent_data*) item;
  			affinity = 1;
@@ -11928,7 +11950,7 @@ index 363e7eb..34f694e 100644
  		}
  		case WQOPS_SETUP_DISPATCH: {
  			// TODO: actually do something with the info passed in
-@@ -548,35 +651,45 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
+@@ -548,35 +673,45 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
  #endif
  }
  
@@ -12460,7 +12482,7 @@ index dd9bb0d..ab906e6 100644
  		ret = -errno;
  	return ret;
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
-index 889da9d..e99eb48 100644
+index 889da9d..d932fd9 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
 @@ -3,7 +3,6 @@
@@ -12660,7 +12682,7 @@ index 889da9d..e99eb48 100644
  	return rv;
  }
  
-@@ -191,3 +153,939 @@ void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s *ev)
+@@ -191,3 +153,943 @@ void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s *ev)
  	ev->ext[1] = ev64->ext[1];
  	ev->ext[2] = ev->ext[3] = 0;
  }
@@ -13141,7 +13163,11 @@ index 889da9d..e99eb48 100644
 + *   ownership tracking.
 + * A servicer that calls kevent_id with an event list receives queued events.
 + */
-+#define WL_MAX 256
++// x86Sim: 256 was too few: Maps has some 500 workloops with a thread request or a servicer at once as it starts
++// (one for each of its XPC connections and queues), kevent_id answered the 257th with ENOMEM, and libdispatch
++// stops the process on that (_dispatch_event_loop_poke, "unexpected error from kernel"). An entry that is not
++// touched costs no memory.
++#define WL_MAX 2048
 +#define WL_EVENTS 64
 +#define WL_WAITERS 64
 +

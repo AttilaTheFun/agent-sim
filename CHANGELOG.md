@@ -90,6 +90,11 @@
   page changed the base of a thread in one of the table's last slots; that thread then crashed, also in the signal
   handler (the test host of Isomer's hosted tests, about once in ten runs). A page of padding takes such writes
   (patches/darling-arm64, xnu).
+- arm64: Maps starts. It makes some 500 dispatch workloops at once as it launches; the workqueue kept track of 64
+  event batches in flight (requests have been queued, not held back, since the fix for SpringBoard's stuck thread
+  request), and a batch it had lost track of was taken for another's when its thread returned, so two threads
+  drained one workloop and libdispatch stopped the process. The workloops' table also had room for 256 only
+  (patches/darling-arm64, xnu).
 
 ## 0.1.0
 
