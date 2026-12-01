@@ -1048,6 +1048,15 @@ private:
 				snprintf(text + 2 * i, 3, "%02x", submitted[i]);
 			fprintf(stderr, "iokitd: GPU submit to queue %u, %u bytes: %s\n", queueNumber, size, text);
 		}
+		if (getenv("IOKITD_TRACE"))
+		{
+			auto second = m_memory.find(kMemoryShared + *(const uint32_t*) (submitted + 4));
+			char text[2 * 96 + 1] = "";
+			for (size_t i = 0; second != m_memory.end() && i < 96 && i < second->second.size; i++)
+				snprintf(text + 2 * i, 3, "%02x", second->second.bytes[i]);
+			fprintf(stderr, "iokitd: GPU submit: its second memory, %u (%zu bytes): %s\n", *(const uint32_t*) (submitted + 4),
+				second != m_memory.end() ? second->second.size : (size_t) 0, text);
+		}
 		execute(*(const uint32_t*) submitted);
 		uint64_t now = mach_absolute_time();
 		uint64_t scheduled[5] = { *(const uint64_t*) (submitted + 0x10), now, now, 0, 0 };
