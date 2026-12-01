@@ -24,15 +24,22 @@ How a process is put together (`applehost.c` has the long version):
 | `make-user.py` | a local user written into such a root (`make-user.py <root> tester tester --admin --autologin`), logged in at boot where asked |
 | `run-init.sh`, `boot.sh` | a container on that root: a script, or Apple's launchd, as its first process |
 
-State (2026-11-30, macOS 27.0.1 26A434, in one Nimbus container lease):
+State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
 
-- The login window and a login (2026-11-30, evening): loginwindow, authd and SecurityAgent run; WindowServer
-  composes the login screen (the clock, the name and password fields) through Apple's Metal plugin, iokitd and
-  mtlvk. With a user made by `make-user.py --autologin` the user is logged in: launchd makes the user's domain,
-  and Finder, the Dock, SystemUIServer, WindowManager, ControlCenter and some seventy agents start and stay up;
-  the frame then shows the cursor and the system's alert windows on a black desktop. Not there: text (no glyphs
-  are drawn), the wallpaper, the menu bar's and the Dock's contents, compute passes (blur), any input. The root
-  goes without syspolicyd and biometrickitd (see `make-root.sh` for why).
+- A logged-in desktop (2026-12-01): with a user made by `make-user.py --autologin`, loginwindow, authd and
+  SecurityAgent log the user in, launchd makes the user's domain, and Finder, the Dock, SystemUIServer,
+  WindowManager, ControlCenter and some seventy agents start and stay up. WindowServer composes the frame through
+  Apple's Metal plugin, iokitd and mtlvk: the menu bar (the Apple menu, Finder's menus, Spotlight), Finder's
+  desktop icon with its label, the Dock's bar with the Trash, and the system's alert windows with their text and
+  icons. Synthetic events work (`tools/click.js`, after `tools/grant-events.sh`): a posted click presses an
+  alert's button. App Sandbox programs start (secinitd answers them; the wallpaper's and the widgets' extensions
+  run).
+- Not there: the wallpaper (WallpaperAgent's watchdogs time out the moment they start, so it never gets a
+  wallpaper from its extensions and falls back to plain gray after some minutes), the Dock's app icons, compute
+  passes (blur, glass), window shadows (drawn as opaque black), some stray triangles, real input devices. Two
+  alerts come up at login (an unreadable disk, a missing keychain). About one boot in four ends some 20 s in
+  (every process aborts at once; a zero-byte `core` appears in the prefix: darlingserver, probably).
+- The root goes without syspolicyd and biometrickitd (see `make-root.sh` for why).
 
 - Command-line programs run: Apple's bash, zsh, perl, awk, ls, ps, sysctl, plutil, sqlite3, curl, ssh, sw_vers and
   the like, with threads, pipes, fork, exec and posix_spawn. Fifty launches of `/usr/bin/true` take 0.52 s; an idle
