@@ -1744,18 +1744,15 @@ index 0000000..796cd29
 +    evfilt_sock_knote_disable,
 +};
 diff --git a/src/linux/vnode.c b/src/linux/vnode.c
-index 89d6608..ccedb8a 100644
+index 89d6608..324acaf 100644
 --- a/src/linux/vnode.c
 +++ b/src/linux/vnode.c
-@@ -59,60 +59,413 @@ inotify_event_dump(struct inotify_event *evt)
+@@ -59,60 +59,428 @@ inotify_event_dump(struct inotify_event *evt)
  #endif /* !NDEBUG */
  
  
 -#ifdef __APPLE__
 -# define VNODE_MTIME(sb) ((sb)->st_mtimespec)
--#else
--# define VNODE_MTIME(sb) ((sb)->st_mtim)
--#endif
 +#ifdef DARLING
 +/*
 + * x86Sim: one inotify instance per kqueue, not one per knote.
@@ -1827,10 +1824,8 @@ index 89d6608..ccedb8a 100644
 +    filt->kf_data = d;
 +    return (d);
 +}
- 
--/* Remember the state of the vnode that the next events are compared to */
- static void
--vnode_snapshot(struct knote *kn, const struct stat *sb)
++
++static void
 +evfilt_vnode_destroy(struct filter *filt)
 +{
 +    struct evfilt_data *d = filt->kf_data;
@@ -1852,33 +1847,18 @@ index 89d6608..ccedb8a 100644
 +
 +static struct vn_watch *
 +vn_find(struct evfilt_data *d, struct knote *kn)
- {
--    kn->data.vnode.nlink = sb->st_nlink;
--    kn->data.vnode.size = sb->st_size;
--    kn->data.vnode.mode = sb->st_mode;
--    kn->data.vnode.uid = sb->st_uid;
--    kn->data.vnode.gid = sb->st_gid;
--    kn->data.vnode.mtime_sec = VNODE_MTIME(sb).tv_sec;
--    kn->data.vnode.mtime_nsec = VNODE_MTIME(sb).tv_nsec;
++{
 +    int i;
 +
 +    for (i = 0; d != NULL && i < d->nw; i++)
 +        if (d->w[i].kn == kn)
 +            return (&d->w[i]);
 +    return (NULL);
- }
- 
--/* Whether an attribute other than the link count and size changed */
--static int
--vnode_attrs_changed(const struct knote *kn, const struct stat *sb)
++}
++
 +static uint32_t
 +vn_mask(struct knote *kn)
- {
--    return (sb->st_mode != kn->data.vnode.mode
--            || sb->st_uid != kn->data.vnode.uid
--            || sb->st_gid != kn->data.vnode.gid
--            || VNODE_MTIME(sb).tv_sec != kn->data.vnode.mtime_sec
--            || VNODE_MTIME(sb).tv_nsec != kn->data.vnode.mtime_nsec);
++{
 +    struct stat dsb;
 +    uint32_t mask = 0;
 +
@@ -1897,29 +1877,39 @@ index 89d6608..ccedb8a 100644
 +    /* inotify needs some event; copyout drops events no requested fflag covers. Always IN_DELETE_SELF: the watch
 +       is shared, and a file's last knote must still learn that it is gone. */
 +    return (mask | IN_DELETE_SELF);
- }
- 
--/* Changes to the entries of a watched directory */
--#define IN_ENTRY_EVENTS (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO)
++}
++
 +/* the watch on the knote's open file (Linux's /proc/self/fd magic link: Darling's inotify_add_watch() would expand
 +   a path into the prefix); returns wd or -errno */
++/*
++ * The two inotify calls made directly (not through Darling's, which would expand the path). Linux's numbers for them
++ * differ by architecture (these were x86-64's alone), and __linux_syscall() is called as the function it is defined
++ * as: its declaration is variadic, and on Darwin's arm64 ABI variadic arguments go on the stack, where the function
++ * does not look. Either way no file was ever watched on arm64 (EINVAL from every EVFILT_VNODE registration).
++ */
++#if defined(__aarch64__)
++#define VN_NR_inotify_add_watch 27
++#define VN_NR_inotify_rm_watch 28
+ #else
+-# define VNODE_MTIME(sb) ((sb)->st_mtim)
++#define VN_NR_inotify_add_watch 254
++#define VN_NR_inotify_rm_watch 255
+ #endif
++#define vn_syscall(nr, a, b, c) (((long (*)(int, long, long, long, long, long, long)) __linux_syscall)((nr), (long) (a), (long) (b), (long) (c), 0, 0, 0))
++
 +static long
 +vn_add_watch(struct evfilt_data *d, struct knote *kn)
 +{
 +    char fdpath[64];
- 
--/* Read every event queued on the (nonblocking) inotify descriptor into buf.
--   Returns the byte count, 0 if nothing is queued, -1 on error. */
--static ssize_t
--read_events(char *buf, size_t len, int inofd)
++
 +    snprintf(fdpath, sizeof(fdpath), "/proc/self/fd/%d", (int) kn->kev.ident);
-+    return (__linux_syscall(254 /* __NR_inotify_add_watch, x86-64 */, d->ifd, (long) fdpath,
++    return (vn_syscall(VN_NR_inotify_add_watch, d->ifd, (long) fdpath,
 +            (long) (vn_mask(kn) | IN_MASK_ADD)));
 +}
 +
 +static int
 +vn_epoll(struct filter *filt, struct knote *kn, int op)
- {
++{
 +    struct epoll_event ev;
 +
 +    memset(&ev, 0, sizeof(ev));
@@ -1930,27 +1920,29 @@ index 89d6608..ccedb8a 100644
 +        return (-1);
 +    return (0);
 +}
-+
+ 
+-/* Remember the state of the vnode that the next events are compared to */
 +/* drain the instance: pending masks for every knote on each event's watch, and raise their eventfds */
-+static void
+ static void
+-vnode_snapshot(struct knote *kn, const struct stat *sb)
 +vn_drain(struct evfilt_data *d)
-+{
+ {
+-    kn->data.vnode.nlink = sb->st_nlink;
+-    kn->data.vnode.size = sb->st_size;
+-    kn->data.vnode.mode = sb->st_mode;
+-    kn->data.vnode.uid = sb->st_uid;
+-    kn->data.vnode.gid = sb->st_gid;
+-    kn->data.vnode.mtime_sec = VNODE_MTIME(sb).tv_sec;
+-    kn->data.vnode.mtime_nsec = VNODE_MTIME(sb).tv_nsec;
 +    char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
 +    uint64_t one = 1;
-     ssize_t n;
++    ssize_t n;
 +    int i;
- 
-     for (;;) {
--        n = read(inofd, buf, len);
--        if (n >= 0)
--            break;
--        if (errno == EINTR)
++
++    for (;;) {
 +        n = read(d->ifd, buf, sizeof(buf));
 +        if (n < 0 && errno == EINTR)
-             continue;
--        if (errno == EAGAIN)
--            return (0);
--        dbg_perror("read");
++            continue;
 +        if (n <= 0)
 +            break;
 +        for (char *p = buf; p + sizeof(struct inotify_event) <= buf + n; ) {
@@ -2036,16 +2028,25 @@ index 89d6608..ccedb8a 100644
 +    if (dst->fflags == 0)  /* an event none of the requested fflags cover (XNU wouldn't fire) */
 +        dst->filter = EVFILT_DROP;
 +    return (0);
-+}
-+
+ }
+ 
+-/* Whether an attribute other than the link count and size changed */
 +int evfilt_vnode_knote_delete(struct filter *, struct knote *);
 +
-+static int
+ static int
+-vnode_attrs_changed(const struct knote *kn, const struct stat *sb)
 +vn_errno(long r)
-+{
+ {
+-    return (sb->st_mode != kn->data.vnode.mode
+-            || sb->st_uid != kn->data.vnode.uid
+-            || sb->st_gid != kn->data.vnode.gid
+-            || VNODE_MTIME(sb).tv_sec != kn->data.vnode.mtime_sec
+-            || VNODE_MTIME(sb).tv_nsec != kn->data.vnode.mtime_nsec);
 +    return (r == -ENOENT || r == -EACCES || r == -ENOSPC || r == -ENOMEM) ? (int) -r : EINVAL;
-+}
-+
+ }
+ 
+-/* Changes to the entries of a watched directory */
+-#define IN_ENTRY_EVENTS (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO)
 +int
 +evfilt_vnode_knote_create(struct filter *filt, struct knote *kn)
 +{
@@ -2111,8 +2112,8 @@ index 89d6608..ccedb8a 100644
 +    wd = vn_add_watch(d, kn);
 +    if (wd < 0) {
 +        errno = vn_errno(wd);
-         return (-1);
-     }
++        return (-1);
++    }
 +    w->wd = (int) wd;
 +    kn->kev.data = wd;
 +    return (0);
@@ -2138,7 +2139,7 @@ index 89d6608..ccedb8a 100644
 +        if (d->w[i].wd == wd)
 +            shared = 1;
 +    if (wd >= 0 && !shared)
-+        (void) __linux_syscall(255 /* __NR_inotify_rm_watch, x86-64 */, d->ifd, wd);
++        (void) vn_syscall(VN_NR_inotify_rm_watch, d->ifd, wd, 0);
 +    return (0);
 +}
 +
@@ -2149,7 +2150,11 @@ index 89d6608..ccedb8a 100644
 +        return (-1);
 +    return (vn_epoll(filt, kn, EPOLL_CTL_ADD));
 +}
-+
+ 
+-/* Read every event queued on the (nonblocking) inotify descriptor into buf.
+-   Returns the byte count, 0 if nothing is queued, -1 on error. */
+-static ssize_t
+-read_events(char *buf, size_t len, int inofd)
 +int
 +evfilt_vnode_knote_disable(struct filter *filt, struct knote *kn)
 +{
@@ -2175,11 +2180,13 @@ index 89d6608..ccedb8a 100644
 +/* TODO: USE this to get events with name field */
 +int
 +get_one_event(struct inotify_event *dst, int inofd)
-+{
-+    ssize_t n;
-+
+ {
+     ssize_t n;
+ 
 +    dbg_puts("reading one inotify event");
-+    for (;;) {
+     for (;;) {
+-        n = read(inofd, buf, len);
+-        if (n >= 0)
 +        n = read(inofd, dst, sizeof(*dst) + 255 + 1);
 +        if (n < 0) {
 +            if (errno == EINTR)
@@ -2187,9 +2194,15 @@ index 89d6608..ccedb8a 100644
 +            dbg_perror("read");
 +            return (-1);
 +        } else {
-+            break;
+             break;
+-        if (errno == EINTR)
+-            continue;
+-        if (errno == EAGAIN)
+-            return (0);
+-        dbg_perror("read");
+-        return (-1);
 +        }
-+    }
+     }
      dbg_printf("read(2) from inotify wd: %ld bytes", (long) n);
  
 -    return (n);
@@ -2197,7 +2210,7 @@ index 89d6608..ccedb8a 100644
  }
  
  static int
-@@ -128,41 +481,79 @@ add_watch(struct filter *filt, struct knote *kn)
+@@ -128,41 +496,79 @@ add_watch(struct filter *filt, struct knote *kn)
          return (-1);
  
      /* Convert the fflags to the inotify mask */
@@ -2283,7 +2296,7 @@ index 89d6608..ccedb8a 100644
 +        char fdpath[64];
 +        long r;
 +        snprintf(fdpath, sizeof(fdpath), "/proc/self/fd/%d", (int) kn->kev.ident);
-+        r = __linux_syscall(254 /* __NR_inotify_add_watch, x86-64 */, ifd, (long) fdpath, mask);
++        r = vn_syscall(VN_NR_inotify_add_watch, ifd, (long) fdpath, mask);
 +        if (r < 0) {
 +            errno = (r == -2) ? ENOENT : (r == -13) ? EACCES : (r == -28) ? ENOSPC : EINVAL;
 +            kn->kev.data = -1;
@@ -2296,7 +2309,7 @@ index 89d6608..ccedb8a 100644
      if (kn->kev.data < 0) {
          dbg_perror("inotify_add_watch(2)");
          goto errout;
-@@ -207,128 +598,93 @@ delete_watch(struct filter *filt, struct knote *kn)
+@@ -207,128 +613,93 @@ delete_watch(struct filter *filt, struct knote *kn)
  int
  evfilt_vnode_copyout(struct kevent64_s *dst, struct knote *src, void *ptr UNUSED)
  {
@@ -2494,7 +2507,7 @@ index 89d6608..ccedb8a 100644
      return (0);
  }
  
-@@ -341,8 +697,12 @@ evfilt_vnode_knote_create(struct filter *filt, struct knote *kn)
+@@ -341,8 +712,12 @@ evfilt_vnode_knote_create(struct filter *filt, struct knote *kn)
          dbg_puts("fstat failed");
          return (-1);
      }
@@ -2508,7 +2521,7 @@ index 89d6608..ccedb8a 100644
  
      return (add_watch(filt, kn));
  }
-@@ -351,15 +711,26 @@ int
+@@ -351,15 +726,26 @@ int
  evfilt_vnode_knote_modify(struct filter *filt, struct knote *kn, 
          const struct kevent64_s *kev)
  {
@@ -2538,7 +2551,7 @@ index 89d6608..ccedb8a 100644
  }
  
  int
-@@ -371,6 +742,16 @@ evfilt_vnode_knote_delete(struct filter *filt, struct knote *kn)
+@@ -371,6 +757,16 @@ evfilt_vnode_knote_delete(struct filter *filt, struct knote *kn)
  int
  evfilt_vnode_knote_enable(struct filter *filt, struct knote *kn)
  {
@@ -2555,7 +2568,7 @@ index 89d6608..ccedb8a 100644
      return add_watch(filt, kn);
  }
  
-@@ -391,3 +772,5 @@ const struct filter evfilt_vnode = {
+@@ -391,3 +787,5 @@ const struct filter evfilt_vnode = {
      evfilt_vnode_knote_enable,
      evfilt_vnode_knote_disable,        
  };

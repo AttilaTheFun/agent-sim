@@ -4040,6 +4040,19 @@ index bd94ac7..0110c12 100644
  int _signal_watch_4libkqueue(int signum, int eventfd) {
  	int linux_signum = signum_bsd_to_linux(signum);
  	if (linux_signum <= 0)
+diff --git a/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/inotify_init.c b/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/inotify_init.c
+index d817999..84c2503 100644
+--- a/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/inotify_init.c
++++ b/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/inotify_init.c
+@@ -20,6 +20,7 @@ int inotify_init (void)
+ 
+ 		return rv;
+ 	#else
+-		inotify_init1(0);
++		// (returned: without it the caller got whatever the register held, and arm64 Linux has only inotify_init1)
++		return inotify_init1(0);
+ 	#endif
+ }
 diff --git a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
 index 347aee5..20ceba7 100644
 --- a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c

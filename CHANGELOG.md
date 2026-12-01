@@ -95,6 +95,10 @@
   request), and a batch it had lost track of was taken for another's when its thread returned, so two threads
   drained one workloop and libdispatch stopped the process. The workloops' table also had room for 256 only
   (patches/darling-arm64, xnu).
+- arm64: a program can watch a file (kqueue's vnode events, dispatch sources on a file). Every such registration
+  failed on arm64 (`EINVAL`): the watch was asked of Linux by x86-64's system call numbers, through a call whose
+  arguments do not arrive on arm64, on an inotify descriptor `inotify_init()` never returned
+  (patches/darling-arm64, libkqueue and xnu).
 
 ## 0.1.0
 
