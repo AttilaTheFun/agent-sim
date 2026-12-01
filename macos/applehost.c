@@ -2330,7 +2330,7 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 			{
 				ret = 0;
 				// (its calls 0 and 1 apply a profile to this process; call 2 asks whether a process may do something,
-				// 0 for yes, and with no operation named, whether the process is in a sandbox at all, 1 for yes.
+				// 0 for yes, and with no operation named, whether the process (the second word) is in a sandbox at all, 1 for yes.
 				// libxpc ends an XPC service whose bundle asks for a sandbox and that is not in one after applying
 				// it ("XPC service requested sandbox, but is not sandboxed!"): the wallpaper's and the widgets'
 				// extensions. So a process that applied a profile says it is in one.)
@@ -2338,8 +2338,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				const uint64_t* check = (const uint64_t*) args[2];
 				if (args[1] == 0 || args[1] == 1)
 					applied = true;
-				else if (args[1] == 2 && check && !check[2] && applied && (check[1] == 0 || (pid_t) check[1] == getpid()))
-					ret = 1;
+				else if (args[1] == 2 && check && check[0] && !check[2] && applied && (check[1] == 0 || (pid_t) check[1] == getpid()))
+					*(uint64_t*) check[0] = 1; // (the answer goes where the first word points; the call itself returns 0)
 				// (its call 5 issues an extension: a token, a string that lets another process past its sandbox for
 				// one path or service. What is asked: the class, the type, the path or name, flags, then the buffer
 				// (0x3ff0 bytes, not cleared) for the token. With no sandbox a token opens nothing and needs to
