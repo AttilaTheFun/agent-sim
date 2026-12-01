@@ -345,12 +345,29 @@ public:
 			// The connection's traps (applehost sends one as selector 0x10000 + its index; the answer's first
 			// scalar is what the trap returns): 0 and 1 a surface's use count up and down, 2 and 3 a surface is
 			// locked and unlocked, 4 and 5 it is let go and kept, 8 and 9 values taken off. Nothing is kept of
-			// any here: a surface's memory is the program's to read and write at any time. They must succeed
+			// any but the first two here: a surface's memory is the program's to read and write at any time. They must succeed
 			// all the same: IOSurfaceLock fails otherwise, and nothing the processor draws (text, pictures: a
 			// layer's contents made by CoreGraphics) is ever put into a surface.
 			if (arguments->scalarOutputCount >= 1)
 				arguments->scalarOutput[0] = 0;
 			arguments->structureOutputSize = 0; // (nothing to write back through the trap's arguments)
+			// (0 and 1: a program's first use of a surface and the end of its last. Whether a surface is in use by
+			// anyone is what IOSurfaceIsInUse reads, 8 bytes at +0x18 of the first shared region: a pool of pixel
+			// buffers gives out again a surface that is not. Never counted, a decoder's pool gave its one output
+			// surface to the next tile while the program was still turning the last one into colors, and a HEIF
+			// picture's tiles came out in each other's places.)
+			if ((selector == 0x10000 || selector == 0x10001) && arguments->scalarInputCount >= 1)
+			{
+				auto used = gAppleSurfaces.find((uint32_t) arguments->scalarInput[0]);
+				if (used != gAppleSurfaces.end() && used->second->shared)
+				{
+					uint64_t* count = (uint64_t*) ((uint8_t*) used->second->shared + 0x18);
+					if (selector == 0x10000)
+						__atomic_add_fetch(count, 1, __ATOMIC_SEQ_CST);
+					else if (__atomic_load_n(count, __ATOMIC_SEQ_CST))
+						__atomic_sub_fetch(count, 1, __ATOMIC_SEQ_CST);
+				}
+			}
 			if (getenv("IOKITD_TRACE") && selector != 0x10000 && arguments->scalarInputCount >= 1)
 			{
 				// (how much of the surface is written by now: of 4096 words spread over it, those not zero)
