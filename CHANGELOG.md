@@ -85,6 +85,11 @@
   `agent-sim phones up` (or `scripts/boot-arm64.sh`) become the phone's Web and Secure Web proxies and their
   exceptions, so an app's `URLSession` and `WKWebView` requests go through the proxy; with none set, nothing changes
   (patches/x86sim-arm64/0004).
+- arm64: a process no longer crashes now and then with a wild thread-data pointer. Darling's table of the threads'
+  TSD bases lay right below the zero page it hands to a thread that has no base yet, and a write just below that
+  page changed the base of a thread in one of the table's last slots; that thread then crashed, also in the signal
+  handler (the test host of Isomer's hosted tests, about once in ten runs). A page of padding takes such writes
+  (patches/darling-arm64, xnu).
 
 ## 0.1.0
 
