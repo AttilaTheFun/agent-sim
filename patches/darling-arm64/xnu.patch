@@ -1498,7 +1498,7 @@ index 0000000..fd044b2
 +
 +#endif // NETWORK_TCPINFO_H
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
-index 0ba2843..3eaff7b 100644
+index 0ba2843..69d87ef 100644
 --- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
 +++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
 @@ -1,353 +1,325 @@
@@ -4040,8 +4040,21 @@ index bd94ac7..0110c12 100644
  int _signal_watch_4libkqueue(int signum, int eventfd) {
  	int linux_signum = signum_bsd_to_linux(signum);
  	if (linux_signum <= 0)
+diff --git a/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/inotify_init.c b/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/inotify_init.c
+index d817999..84c2503 100644
+--- a/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/inotify_init.c
++++ b/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/inotify_init.c
+@@ -20,6 +20,7 @@ int inotify_init (void)
+ 
+ 		return rv;
+ 	#else
+-		inotify_init1(0);
++		// (returned: without it the caller got whatever the register held, and arm64 Linux has only inotify_init1)
++		return inotify_init1(0);
+ 	#endif
+ }
 diff --git a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
-index 347aee58..20ceba73 100644
+index 347aee5..20ceba7 100644
 --- a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
 +++ b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
 @@ -562,7 +562,7 @@ static void install_sigexc_handler(int linux_signum, bool restart, bool onstack)
@@ -10994,7 +11007,7 @@ index 95c5cd0..7ee520e 100644
  }
 +
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
-index 363e7eb..2025fb2 100644
+index 363e7eb..f751d25 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
 @@ -3,9 +3,8 @@
@@ -11072,7 +11085,7 @@ index 363e7eb..2025fb2 100644
  #define WQOPS_QUEUE_NEWSPISUPP  0x10
  #define WQOPS_QUEUE_REQTHREADS  0x20
  #define WQOPS_QUEUE_REQTHREADS2    0x30
-@@ -103,45 +60,99 @@
+@@ -103,45 +60,110 @@
  #define WQ_FLAG_THREAD_TSD_BASE_SET  0x00200000
  #define WQ_FLAG_THREAD_WORKLOOP      0x00400000
  #define WQ_FLAG_THREAD_OUTSIDEQOS    0x00800000
@@ -11154,14 +11167,23 @@ index 363e7eb..2025fb2 100644
 +// x86Sim: kevent batches handed to workqueue threads, matched on return by the
 +// events pointer (libpthread passes the same keventlist back). The single
 +// wq_event_pending above gets overwritten by ordinary thread requests.
-+static struct wq_kevent_data* wq_events_inflight[WQ_MAX_THREADS];
++// x86Sim: a batch is in flight from its thread request on, and requests made while every thread is busy
++// wait in wq_pend: as many as wait there can be in flight beyond the threads' own. With room for the threads'
++// only, a batch whose request came while 64 were in flight was not kept, and when its thread handed its list
++// back, the list was taken for the batch of whichever thread had started last: that batch's events were
++// written over with this thread's changes and its workloop marked as no longer serviced, so a second thread
++// was started on it while the first still ran. Maps makes some 500 workloops as it starts: two threads then
++// drained one workloop's batch, which by then held the first one's returned cancellation of a workloop
++// already disposed of, and libdispatch stopped the process ("resurrection of an object").
++#define WQ_INFLIGHT_MAX (WQ_MAX_THREADS * 9)
++static struct wq_kevent_data* wq_events_inflight[WQ_INFLIGHT_MAX];
 +static libsimple_lock_t wq_events_inflight_lock = LIBSIMPLE_LOCK_INITIALIZER;
 +
 +static void wq_event_inflight_add(struct wq_kevent_data* ev)
 +{
 +	int i;
 +	libsimple_lock_lock(&wq_events_inflight_lock);
-+	for (i = 0; i < WQ_MAX_THREADS; i++)
++	for (i = 0; i < WQ_INFLIGHT_MAX; i++)
 +	{
 +		if (wq_events_inflight[i] == NULL)
 +		{
@@ -11170,6 +11192,8 @@ index 363e7eb..2025fb2 100644
 +		}
 +	}
 +	libsimple_lock_unlock(&wq_events_inflight_lock);
++	if (i == WQ_INFLIGHT_MAX)
++		__simple_printf("workq: too many kevent batches in flight\n");
 +}
 +
 +static struct wq_kevent_data* wq_event_inflight_take(const void* events)
@@ -11177,7 +11201,7 @@ index 363e7eb..2025fb2 100644
 +	struct wq_kevent_data* ev = NULL;
 +	int i;
 +	libsimple_lock_lock(&wq_events_inflight_lock);
-+	for (i = 0; i < WQ_MAX_THREADS; i++)
++	for (i = 0; i < WQ_INFLIGHT_MAX; i++)
 +	{
 +		ev = wq_events_inflight[i];
 +		if (ev != NULL && (ev->events == events || ((const char*) events >= (const char*) ev->events
@@ -11195,7 +11219,7 @@ index 363e7eb..2025fb2 100644
  static void rpc_guard(int fd) {
  	guard_entry_options_t options;
  	options.close = __dserver_close_socket;
-@@ -165,350 +176,422 @@ static int extract_wq_flags(int priority) {
+@@ -165,350 +187,433 @@ static int extract_wq_flags(int priority) {
  
  	flags = WQ_FLAG_THREAD_NEWSPI | qos | WQ_FLAG_THREAD_PRIO_QOS;
  
@@ -11377,7 +11401,7 @@ index 363e7eb..2025fb2 100644
 -		item = ev->events;
 -		nevents = ev->nevents;
 +		// Increase the amount of running threads
-+		if (constrained && darling_x86sim_arm64 && wq_event == NULL)
++		if (constrained && wq_event == NULL)
 +		{
 +			libsimple_lock_lock(&wq_cpend_lock);
 +			if (wq_cpend_n < (int) (sizeof(wq_cpend_flags) / sizeof(wq_cpend_flags[0])))
@@ -11431,11 +11455,7 @@ index 363e7eb..2025fb2 100644
 -		struct parked_thread* t = TAILQ_FIRST(&workq_parked);
 -
 -		if (t != NULL)
-+		int f;
-+		struct wq_kevent_data* e;
-+		libsimple_lock_lock(&wq_pend_lock);
-+		if (wq_pend_n == 0 || !sem_trydown(&workq_sem))
- 		{
+-		{
 -			TAILQ_REMOVE(&workq_parked, t, entries);
 -			t->flags = a.flags;
 -			t->kevent = a.kevent;
@@ -11451,7 +11471,11 @@ index 363e7eb..2025fb2 100644
 -		libsimple_lock_lock(&workq_lock);
 -
 -		if (!created)
--		{
++		int f;
++		struct wq_kevent_data* e;
++		libsimple_lock_lock(&wq_pend_lock);
++		if (wq_pend_n == 0 || !sem_trydown(&workq_sem))
+ 		{
 -			// Give the slot back. The request stays pending and is serviced
 -			// as soon as a worker returns or another request comes in.
 -			untake_request_locked(&a);
@@ -11627,43 +11651,43 @@ index 363e7eb..2025fb2 100644
 +			// Resume the thread
 +			sem_up(&thread->sem);
 +			os_unfair_lock_unlock(&workq_parked_lock);
++
++			return;
++		}
  
 -	me.state = 0;
 -	me.flags = 0;
 -	me.kevent = NULL;
 -	TAILQ_INSERT_HEAD(&workq_parked, &me, entries);
-+			return;
-+		}
- 
--	libsimple_lock_unlock(&workq_lock);
 +		os_unfair_lock_unlock(&workq_parked_lock);
  
--	while (__atomic_load_n(&me.state, __ATOMIC_ACQUIRE) == 0)
--	{
--		long result = LINUX_SYSCALL(__NR_futex, &me.state, FUTEX_WAIT, 0, &ts, NULL, 0);
+-	libsimple_lock_unlock(&workq_lock);
 +		// __simple_printf("Spawning a new thread, nevents=%d\n", (wq_event != NULL) ? wq_event->nevents : -1);
 +		if (wq_event != NULL)
 +			wq_event_pending = wq_event;
  
--		// Linux's ETIMEDOUT. EAGAIN means we were just woken, EINTR is a signal
--		// (which starts the timeout over; at worst the thread retires late).
--		if (result == -110)
--			break;
--	}
+-	while (__atomic_load_n(&me.state, __ATOMIC_ACQUIRE) == 0)
+-	{
+-		long result = LINUX_SYSCALL(__NR_futex, &me.state, FUTEX_WAIT, 0, &ts, NULL, 0);
 +		__darling_thread_create(512*1024, pthread_obj_size, wqueue_entry_point_wrapper, 0,
 +				(wq_event != NULL) ? wq_event->events : NULL, flags,
 +				(wq_event != NULL) ? wq_event->nevents : 0,
 +				&callbacks, NULL);
  
--	libsimple_lock_lock(&workq_lock);
+-		// Linux's ETIMEDOUT. EAGAIN means we were just woken, EINTR is a signal
+-		// (which starts the timeout over; at worst the thread retires late).
+-		if (result == -110)
+-			break;
 +		/*if (ret < 0)
 +		{
 +			__simple_printf("Failed to spawn a new thread, err %d\n", -ret);
 +			return ret;
 +		}*/
-+	}
+ 	}
 +}
  
+-	libsimple_lock_lock(&workq_lock);
+-
 -	if (me.state == 0)
 +// x86Sim: XNU runs at most one event manager thread per process (the manager queue and
 +// libdispatch's muxnotes, mach-port/proc/signal knotes shared by several sources, are only
@@ -11771,8 +11795,19 @@ index 363e7eb..2025fb2 100644
 +			struct wq_kevent_data* returning = wq_event_inflight_take(keventlist);
 +			if (returning == NULL)
 +			{
-+				returning = wq_event_pending;
-+				wq_event_pending = NULL;
++				// x86Sim: the batch of the last thread started, when the list handed back is not one in flight:
++				// only if the list is that batch's. Any other batch's servicer is still at work: taking it for
++				// returned here wrote this thread's changes over its events and let its workloop be given to a
++				// second thread (see wq_events_inflight).
++				struct wq_kevent_data* last = wq_event_pending;
++				if (last != NULL && (const char*) keventlist >= (const char*) last->events
++						&& (const char*) keventlist < (const char*) (last->events + last->capacity))
++				{
++					returning = last;
++					wq_event_pending = NULL;
++				}
++				else
++					wq_dbg_line("ret-unknown", (long) keventlist, nkevents, (long) last);
 +			}
 +
 +			if (returning != NULL)
@@ -11887,7 +11922,7 @@ index 363e7eb..2025fb2 100644
  		case WQOPS_SET_EVENT_MANAGER_PRIORITY:
  		case WQOPS_QUEUE_NEWSPISUPP:
  			return 0;
-@@ -516,16 +599,36 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
+@@ -516,16 +621,36 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
  		{
  			wq_event = (struct wq_kevent_data*) item;
  			affinity = 1;
@@ -11928,7 +11963,7 @@ index 363e7eb..2025fb2 100644
  		}
  		case WQOPS_SETUP_DISPATCH: {
  			// TODO: actually do something with the info passed in
-@@ -548,35 +651,45 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
+@@ -548,35 +673,45 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
  #endif
  }
  
@@ -12460,7 +12495,7 @@ index dd9bb0d..ab906e6 100644
  		ret = -errno;
  	return ret;
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
-index 889da9d..e99eb48 100644
+index 889da9d..d932fd9 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
 @@ -3,7 +3,6 @@
@@ -12660,7 +12695,7 @@ index 889da9d..e99eb48 100644
  	return rv;
  }
  
-@@ -191,3 +153,939 @@ void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s *ev)
+@@ -191,3 +153,943 @@ void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s *ev)
  	ev->ext[1] = ev64->ext[1];
  	ev->ext[2] = ev->ext[3] = 0;
  }
@@ -13141,7 +13176,11 @@ index 889da9d..e99eb48 100644
 + *   ownership tracking.
 + * A servicer that calls kevent_id with an event list receives queued events.
 + */
-+#define WL_MAX 256
++// x86Sim: 256 was too few: Maps has some 500 workloops with a thread request or a servicer at once as it starts
++// (one for each of its XPC connections and queues), kevent_id answered the 257th with ENOMEM, and libdispatch
++// stops the process on that (_dispatch_event_loop_poke, "unexpected error from kernel"). An entry that is not
++// touched costs no memory.
++#define WL_MAX 2048
 +#define WL_EVENTS 64
 +#define WL_WAITERS 64
 +
@@ -17458,10 +17497,24 @@ index a66d76a..738959b 100644
  		ret = errno_linux_to_bsd(ret);
  
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
-index 5aa6771..5090e7e 100644
+index 5aa6771..17c73ae 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
-@@ -142,7 +142,13 @@ long sys_mincore(void* addr, unsigned long len, unsigned char* vec)
+@@ -71,8 +71,12 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
+ 
+ 	// if (flags & MAP_32BIT)
+ 	// 	linux_flags |= LINUX_MAP_32BIT;
++	// x86Sim: XNU keeps no commit account, so an anonymous mapping of any size succeeds and costs memory only as its
++	// pages are touched. Linux's default heuristic (vm.overcommit_memory = 0) refuses a writable private mapping
++	// larger than the machine's memory and swap unless it is MAP_NORESERVE: WebKit's WebContent reserves its
++	// Gigacage (more than a small machine has) when it starts and traps when that fails, so a WKWebView stayed empty.
+ 	if (flags & MAP_ANON)
+-		linux_flags |= LINUX_MAP_ANONYMOUS;
++		linux_flags |= LINUX_MAP_ANONYMOUS | LINUX_MAP_NORESERVE;
+ 	if (flags & MAP_FIXED)
+ 		linux_flags |= LINUX_MAP_FIXED;
+ 	if (flags & MAP_FIXED_NOREPLACE)
+@@ -142,7 +146,13 @@ long sys_mincore(void* addr, unsigned long len, unsigned char* vec)
  {
  	int ret;
  
@@ -19268,7 +19321,22 @@ index e730d15..2921186 100644
  			if (desc->attrp->psa_flags & POSIX_SPAWN_RESETIDS)
  			{
  				sys_setgid(sys_getgid());
-@@ -340,6 +480,9 @@ no_fork:
+@@ -248,7 +388,14 @@ no_fork:
+ 						//__simple_kprintf("duping %d to %d\n", act->psfaa_filedes, act->psfaa_dup2args.psfad_newfiledes);
+ 						ret = sys_dup2(act->psfaa_filedes, act->psfaa_dup2args.psfad_newfiledes);
+ 						if (ret < 0)
+ 							goto fail;
++						if (act->psfaa_filedes == act->psfaa_dup2args.psfad_newfiledes)
++						{
++							// onto itself: the child keeps it (XNU clears its close-on-exec flag)
++							ret = sys_fcntl_nocancel(act->psfaa_filedes, F_GETFD, 0);
++							if (ret >= 0)
++								sys_fcntl_nocancel(act->psfaa_filedes, F_SETFD, ret & ~FD_CLOEXEC);
++						}
+ 						break;
+ 
+ 					case XNU_PSFA_OPEN:
+@@ -340,6 +487,9 @@ no_fork:
  			envp = new_envp;
  		}
  
@@ -19278,7 +19346,7 @@ index e730d15..2921186 100644
  		ret = sys_execve((char*) path, argvp, envp);
  fail:
  		if (desc && desc->attrp && desc->attrp->psa_flags & POSIX_SPAWN_SETEXEC)
-@@ -363,7 +506,11 @@ fail:
+@@ -363,7 +513,11 @@ fail:
  		// close the writing side
  		close_internal(pipe[1]);
  
@@ -19782,7 +19850,7 @@ index c8f2499..d4cfd62 100644
 +	#endif
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
-index 2ecf2fd3..1fa0569d 100644
+index 2ecf2fd..1fa0569 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
 @@ -67,6 +67,9 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
@@ -20822,7 +20890,14 @@ index 1f516a4..747df43 100644
  	#if defined(__NR_dup2)
  		ret = LINUX_SYSCALL2(__NR_dup2, fd_from, fd_to);
  	#else		
-@@ -39,12 +46,17 @@ long sys_dup2(int fd_from, int fd_to)
+@@ -33,18 +40,23 @@ long sys_dup2(int fd_from, int fd_to)
+ 		// But we don't really have a choice.
+ 		ret = LINUX_SYSCALL(__NR_dup3, fd_from, fd_to, 0);
+ 
+-		if (ret == LINUX_EINVAL && fd_from == fd_to)
++		if (ret == -LINUX_EINVAL && fd_from == fd_to)
+ 			ret = fd_to;
+ 	#endif
  	if (ret < 0)
  		ret = errno_linux_to_bsd(ret);
  	else {
@@ -21524,7 +21599,7 @@ index 08da091..3c2ec1e 100644
 -	return count;
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
-index d5733d2..e8d9ad2 100644
+index d5733d2..c7c9dea 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
 @@ -1,4 +1,6 @@
@@ -21768,7 +21843,7 @@ index d5733d2..e8d9ad2 100644
  kern_return_t _kernelrpc_mach_vm_map_trap_impl(
  				mach_port_name_t target,
  				mach_vm_offset_t *address,
-@@ -347,36 +533,38 @@ kern_return_t _kernelrpc_mach_vm_map_trap_impl(
+@@ -347,36 +533,39 @@ kern_return_t _kernelrpc_mach_vm_map_trap_impl(
  	if (cur_protection & VM_PROT_EXECUTE)
  		prot |= PROT_EXEC;
  
@@ -21799,7 +21874,8 @@ index d5733d2..e8d9ad2 100644
 +	else if (!(flags & VM_FLAGS_ANYWHERE) && !(flags & VM_FLAGS_OVERWRITE))
 +	{
 +		long r = LINUX_SYSCALL6(__NR_mmap, *address, size, prot_to_linux(prot),
-+			LINUX_MAP_PRIVATE | LINUX_MAP_ANONYMOUS | 0x100000 /* LINUX_MAP_FIXED_NOREPLACE */, -1, 0);
++			LINUX_MAP_PRIVATE | LINUX_MAP_ANONYMOUS | 0x4000 /* LINUX_MAP_NORESERVE, as sys_mmap */
++			| 0x100000 /* LINUX_MAP_FIXED_NOREPLACE */, -1, 0);
 +		if (r == -LINUX_EEXIST || r == -LINUX_ENOMEM)
 +			return KERN_NO_SPACE;
 +		if ((unsigned long)r > (unsigned long)-4096)
@@ -21832,7 +21908,7 @@ index d5733d2..e8d9ad2 100644
  		return KERN_NO_SPACE;
  	}
  	
-@@ -678,6 +866,52 @@ kern_return_t _kernelrpc_mach_port_type_impl(
+@@ -678,6 +867,52 @@ kern_return_t _kernelrpc_mach_port_type_impl(
  	return code;
  };
  
@@ -21885,7 +21961,7 @@ index d5733d2..e8d9ad2 100644
  kern_return_t macx_swapon_impl(
  				uint64_t filename,
  				int flags,
-@@ -837,17 +1071,23 @@ kern_return_t pid_for_task_impl(
+@@ -837,17 +1072,23 @@ kern_return_t pid_for_task_impl(
  	return code;
  }
  
@@ -21918,7 +21994,7 @@ index d5733d2..e8d9ad2 100644
  }
  
  mach_port_name_t mk_timer_create_impl(void)
-@@ -883,6 +1123,18 @@ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
+@@ -883,6 +1124,18 @@ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
  	return code;
  }
  
@@ -21965,6 +22041,28 @@ index 5bf6fc9..5f45451 100644
  };
  
  extern void __simple_printf(const char* format, ...);
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tls.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tls.c
+index 9744049..572ac7b 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tls.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tls.c
+@@ -49,7 +49,16 @@ void sys_thread_set_native_tsd_slot_offset(unsigned long offset) {
+  * causes a NULL-deref SIGSEGV; returning a zero page makes those reads return 0
+  * and lets initialization proceed until pthread installs the real TSD. The
+  * page is intentionally 4K-aligned and big enough for the largest TSD index. */
+-static void* __attribute__((aligned(4096))) tsd_zero_page[4096 / sizeof(void*)];
++static void* __attribute__((aligned(4096))) tsd_zero_pages[2 * 4096 / sizeof(void*)];
++/* x86Sim: the page handed out is the second of two. A TSD base is the pthread structure's
++ * address plus 0xe0, and code that takes the base for a thread's (the thread's structure is
++ * "base - 0xe0": its fields are written through that) reached below the page while a thread
++ * had no base yet. Below it lay the end of tsd_table: such a write changed the base of
++ * whichever thread had one of the table's last slots, and that thread then read its
++ * thread-specific data through a wild pointer and crashed, also in the signal handler
++ * (seen as a byte 0x2d in the fifth byte of slot 1014's base; Isomer's hosted tests' host,
++ * once in ten runs). The first page takes such writes now. */
++#define tsd_zero_page (&tsd_zero_pages[4096 / sizeof(void*)])
+ 
+ static inline unsigned int tsd_hash(long tid)
+ {
 diff --git a/darling/src/libsystem_kernel/simcompat/simcompat.c b/darling/src/libsystem_kernel/simcompat/simcompat.c
 new file mode 100644
 index 0000000..5c85167

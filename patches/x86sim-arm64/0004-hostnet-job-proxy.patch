@@ -1,0 +1,85 @@
+hostnet.py: the phones use the job's proxy
+
+A phone took no notice of HTTPS_PROXY, HTTP_PROXY and NO_PROXY: in a CI job whose only way out is a proxy, an app's
+requests (URLSession, WKWebView) went straight to the network and failed. hostnet.py now publishes the proxy named in
+the environment of the phone's boot as the Proxies entity of the network service, as a Mac's configd does for the Web
+and Secure Web proxies set in System Settings; the simulator's configd mirrors it and CFNetwork and WebKit follow it.
+With no proxy in the environment (or one that is not plain HTTP) the store is as before.
+
+diff --git a/linux/hostnet/hostnet.py b/linux/hostnet/hostnet.py
+index d5e492f..cb2213b 100644
+--- a/linux/hostnet/hostnet.py
++++ b/linux/hostnet/hostnet.py
+@@ -10,11 +10,13 @@ the host configd and host/netconfig/netconfig (a simulator tool) loads these key
+ Usage: hostnet.py <out.plist>   Writes {key: value} for the Linux interface of the IPv4 default route (lowest metric).
+ """
+ import ipaddress
++import os
+ import plistlib
+ import re
+ import subprocess
+ import sys
+ import time
++import urllib.parse
+ import uuid
+ 
+ 
+@@ -22,6 +24,48 @@ def run(*a):
+     return subprocess.run(a, capture_output=True, text=True).stdout
+ 
+ 
++def proxies(env=os.environ):
++    """agent-sim: the job's proxy (HTTPS_PROXY, HTTP_PROXY and NO_PROXY, or their lower-case names), as the Proxies
++    entity a Mac's network service carries when its Web and Secure Web proxies are set in System Settings: CFNetwork
++    and WebKit in the simulator then go through it, as they do on a Mac whose host has a proxy. None when the
++    environment names no proxy, and for a proxy that is not plain HTTP (socks5://, say): nothing changes then."""
++    out = {}
++    for var, key in (("HTTP_PROXY", "HTTP"), ("HTTPS_PROXY", "HTTPS")):
++        v = (env.get(var) or env.get(var.lower()) or "").strip()
++        if not v:
++            continue
++        u = urllib.parse.urlsplit(v if "://" in v else "http://" + v)
++        try:
++            host, port = u.hostname, u.port
++        except ValueError:
++            continue
++        if u.scheme != "http" or not host:
++            continue
++        out.update({key + "Enable": 1, key + "Proxy": host, key + "Port": port or 80})
++    if not out:
++        return None
++    # NO_PROXY's ".example.com" and "example.com" both cover the subdomains too: "*.example.com" beside the name is
++    # how the ExceptionsList says that. Addresses and CIDR blocks are written the same way in both. A port is dropped.
++    skip = []
++    for n in re.split(r"[,\s]+", env.get("NO_PROXY") or env.get("no_proxy") or ""):
++        n = n.strip()
++        if not n:
++            continue
++        if n == "*":
++            return None
++        bare = n.lstrip("*").lstrip(".")
++        try:
++            ipaddress.ip_network(bare, strict=False)
++            names = [bare]
++        except ValueError:
++            bare = bare.rsplit(":", 1)[0] if re.search(r":\d+$", bare) else bare
++            names = [bare, "*." + bare]
++        skip += [x for x in names if x and x not in skip]
++    if skip:
++        out["ExceptionsList"] = skip
++    return out
++
++
+ def main():
+     routes = []
+     for line in run("ip", "-4", "route", "show", "default").splitlines():
+@@ -69,6 +113,9 @@ def main():
+             "State:/Network/Interface/%s/Link" % ifname: {"Active": True},
+             "State:/Network/Interface/%s/IPv4" % ifname: {"Addresses": addrs, "SubnetMasks": masks},
+         })
++        px = proxies()
++        if px:
++            keys[svc + "/Proxies"] = px
+         if a6:
+             keys[st + "/IPv6"] = {"Addresses": a6, "PrefixLength": p6, "InterfaceName": ifname}
+             keys["State:/Network/Interface/%s/IPv6" % ifname] = {"Addresses": a6, "PrefixLength": p6}

@@ -73,6 +73,32 @@
   for a workqueue thread (Darling made the request wait for a free thread; XNU queues it), holding a lock all its
   workers waited for; `launch` then got no reply. `agent-sim phones up` set it off by launching and closing Settings
   to see that a phone is ready (patches/darling-arm64, xnu).
+- arm64: launches no longer stop being answered after a few apps: a request for a constrained workqueue thread is
+  queued on a native arm64 host too, as x86Sim queues it for the processes it translates (patches/darling-arm64, xnu).
+- arm64: Safari starts. JavaScriptCore reserves memory aligned to 4 GB with `vm_map` and a mask, which darlingserver
+  ignored, and stops the program when the address is not aligned (patches/darling-arm64, darlingserver).
+- arm64: a `WKWebView` in an app draws its page. WebKit's WebContent process reserves more address space than the
+  machine has memory when it starts and stops when that fails; Linux's default overcommit heuristic refused the
+  mapping, so the web view stayed empty (Isomer's Storybook WebView story). Anonymous memory is now mapped without
+  commit accounting, as XNU maps it, whatever `vm.overcommit_memory` is (patches/darling-arm64, xnu).
+- arm64: the phones use the job's proxy. `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the environment of
+  `agent-sim phones up` (or `scripts/boot-arm64.sh`) become the phone's Web and Secure Web proxies and their
+  exceptions, so an app's `URLSession` and `WKWebView` requests go through the proxy; with none set, nothing changes
+  (patches/x86sim-arm64/0004).
+- arm64: a process no longer crashes now and then with a wild thread-data pointer. Darling's table of the threads'
+  TSD bases lay right below the zero page it hands to a thread that has no base yet, and a write just below that
+  page changed the base of a thread in one of the table's last slots; that thread then crashed, also in the signal
+  handler (the test host of Isomer's hosted tests, about once in ten runs). A page of padding takes such writes
+  (patches/darling-arm64, xnu).
+- arm64: Maps starts. It makes some 500 dispatch workloops at once as it launches; the workqueue kept track of 64
+  event batches in flight (requests have been queued, not held back, since the fix for SpringBoard's stuck thread
+  request), and a batch it had lost track of was taken for another's when its thread returned, so two threads
+  drained one workloop and libdispatch stopped the process. The workloops' table also had room for 256 only
+  (patches/darling-arm64, xnu).
+- arm64: a program can watch a file (kqueue's vnode events, dispatch sources on a file). Every such registration
+  failed on arm64 (`EINVAL`): the watch was asked of Linux by x86-64's system call numbers, through a call whose
+  arguments do not arrive on arm64, on an inotify descriptor `inotify_init()` never returned
+  (patches/darling-arm64, libkqueue and xnu).
 
 ## 0.1.0
 
