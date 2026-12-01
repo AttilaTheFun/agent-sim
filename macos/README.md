@@ -46,12 +46,19 @@ State (2026-12-01, macOS 27.0.1 26A434, in one Nimbus container lease):
   come out byte for byte the same (the other 8 need the tvOS and watchOS runtimes), and an asset catalog differs in
   one byte (the image encoder says "software"). Two set-up steps: `xcodebuild -license accept` (it writes into the
   prefix), and without launchd `mkdir -p /var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/{C,T,0}`.
-- Apple's iOS simulator boots (2026-12-01): with "iOS 27.2.simruntime" copied to
-  `/Library/Developer/CoreSimulator/Profiles/Runtimes`, `simctl boot` brings a device to Booted and its hundred-odd
-  processes stay up (launchd_sim, backboardd, SpringBoard). Run it as the logged-in user, as on a Mac
+- Apple's iOS simulator boots and draws (2026-12-01): with "iOS 27.2.simruntime" copied to
+  `/Library/Developer/CoreSimulator/Profiles/Runtimes` and its cache rewritten once (`bake-sim-cache.py`: the cache
+  reads a thread register only a kernel can set), `simctl boot` brings a device to Booted, some 200 of its processes
+  stay up (launchd_sim, backboardd, SpringBoard, widgets), and `simctl io booted screenshot` shows the home screen
+  about three minutes later: status bar, widgets, icon labels, the Dock. Run it as the logged-in user, as on a Mac
   (`launchctl asuser 501 sudo -u <user> -H env DEVELOPER_DIR=... simctl ...`): as root, the device's shutdown takes
-  the system with it. `simctl io booted screenshot` writes a picture of the right size with nothing in it: what the
-  device draws does not reach its framebuffer yet (compute passes are not run at the host).
+  the system with it. Not right yet: the wallpaper is black, app icons are placeholders, widgets are empty. Not tried:
+  launching and installing apps, input.
+- Compute passes run at the host (2026-12-01): a compute pipeline, its textures, samplers and buffers and its
+  dispatches go to mtlvk as render passes do. Kernels that keep data in imageblocks (Apple's tile-based GPUs' own
+  memory) are left out.
+- File watches work (kqueue's vnode events; no file was ever watched on arm64 before: see `install.sh` and
+  `patch-kernel.py`), and FSEvents streams register (fseventsd starts; it delivers no events yet).
 - `sample <process>` works on a hung program (addresses only; `ipsw dyld a2s` on the root's own cache names them),
   and a fault in the trace names the file and offset of code that is in no cache.
 - The root goes without syspolicyd and biometrickitd (see `make-root.sh` for why).
