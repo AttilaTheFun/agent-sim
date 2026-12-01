@@ -1229,6 +1229,7 @@ private:
 			fprintf(stderr, "iokitd: GPU client %p: texture %u is forgotten\n", this, reference);
 		m_hostTextures.erase(reference);
 		m_hostUploads.erase(reference);
+		m_hostPlanar.erase(reference);
 		m_viewOf.erase(reference);
 		m_hostDrawn.erase(reference);
 	}
@@ -1305,6 +1306,50 @@ private:
 			if (view == m_viewOf.end())
 				break;
 			reference = view->second;
+		}
+		auto planar = m_hostPlanar.find(reference);
+		if (planar != m_hostPlanar.end())
+		{
+			// (a two-plane surface's samples as one picture of four components: see hostSurfaceTexture)
+			auto found = gAppleSurfaces.find(planar->second);
+			if (found == gAppleSurfaces.end() || !found->second->pixels || found->second->planeCount != 2)
+				return;
+			const AppleSurface* surface = found->second;
+			const AppleSurface::Plane& luma = surface->planes[0];
+			const AppleSurface::Plane& chroma = surface->planes[1];
+			uint32_t element = luma.bytesPerElement;
+			if (luma.width == 0 || luma.height == 0 || chroma.width == 0 || chroma.height == 0 || (element != 1 && element != 2)
+				|| luma.offset + luma.bytesPerRow * luma.height > surface->size || chroma.offset + chroma.bytesPerRow * chroma.height > surface->size)
+				return;
+			const uint8_t* base = (const uint8_t*) surface->pixels;
+			uint64_t perRow = luma.width * 4 * element, length = perRow * luma.height;
+			vkmtl::Writer replace;
+			uint64_t region[6] = { 0, 0, 0, luma.width, luma.height, 1 };
+			replace.u64(m_hostBase | kHostTexture | reference).put(region, sizeof(region)).u32(0).u32(0).u64(perRow).u64(length).u64(length);
+			std::vector<uint8_t> row(perRow);
+			for (uint64_t y = 0; y < luma.height; y++)
+			{
+				const uint8_t* lumaRow = base + luma.offset + y * luma.bytesPerRow;
+				const uint8_t* chromaRow = base + chroma.offset + (y * chroma.height / luma.height) * chroma.bytesPerRow;
+				for (uint64_t x = 0; x < luma.width; x++)
+				{
+					uint64_t c = x * chroma.width / luma.width;
+					if (element == 1)
+					{
+						uint8_t* to = row.data() + 4 * x;
+						to[0] = chromaRow[2 * c + 1], to[1] = lumaRow[x], to[2] = chromaRow[2 * c], to[3] = 0xff;
+					}
+					else
+					{
+						uint16_t* to = (uint16_t*) (row.data() + 8 * x);
+						const uint16_t* pair = (const uint16_t*) (chromaRow + 4 * c);
+						to[0] = pair[1], to[1] = *(const uint16_t*) (lumaRow + 2 * x), to[2] = pair[0], to[3] = 0xffff;
+					}
+				}
+				replace.put(row.data(), perRow);
+			}
+			host()->send(vkmtl::kTextureReplace, replace.bytes);
+			return;
 		}
 		// (what the host drew or copied into is the host's: the program's memory for it is older)
 		if (m_hostDrawn.count(reference))
@@ -1574,6 +1619,27 @@ private:
 		if (taken)
 			m_hostTextures[reference] = true;
 			m_formats[reference] = d.pixelFormat, m_samples[reference] = d.sampleCount ? d.sampleCount : 1;
+		if (!taken && surface->planeCount == 2 && surface->pixels && (surface->planes[0].bytesPerElement == 1 || surface->planes[0].bytesPerElement == 2))
+		{
+			// A decoded picture or a video frame: luma in one plane, the two chromas side by side in a second,
+			// smaller one, and a format of the GPU's own for the pair (540 for 8 bits; 505 and 543 for 10), which
+			// is no format of the host's. There it is a texture of the host's own with four components, given
+			// the surface's samples before each command buffer that draws from it (hostUpload): Cr, Y, Cb as
+			// red, green, blue, the order a GPU hands such a texture's samples to a shader in. (A decoder's
+			// output is drawn from, not into.) Without it every HEIF picture came out black.
+			vkmtl::TextureDescription own = d;
+			own.pixelFormat = surface->planes[0].bytesPerElement == 1 ? 70 /* RGBA8Unorm */ : 110 /* RGBA16Unorm */;
+			own.width = surface->planes[0].width;
+			own.height = surface->planes[0].height;
+			vkmtl::Writer made;
+			made.u64(m_hostBase | kHostTexture | reference).put(&own, sizeof(own));
+			taken = to->call(vkmtl::kTextureNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+			if (taken)
+			{
+				m_hostTextures[reference] = true;
+				m_hostPlanar[reference] = surfaceID;
+			}
+		}
 		noteNot(reference, taken, "over a surface, refused", d.pixelFormat, d.width, d.height);
 		if (getenv("IOKITD_TRACE"))
 			fprintf(stderr, "iokitd: GPU texture %u is surface %u (%llu by %llu, format %u, usage 0x%llx) at the host: %s\n", reference, surfaceID,
@@ -2463,6 +2529,7 @@ private:
 	std::map<uint32_t, ComputeLimits> m_computeLimits; // a compute pipeline at the host: what it can do
 	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
 	std::map<uint32_t, Upload> m_hostUploads;
+	std::map<uint32_t, uint32_t> m_hostPlanar; // a texture of a two-plane surface: the surface
 	std::map<uint32_t, bool> m_hostDrawn; // a texture with uploads that the host has since drawn or copied into
 	struct BufferTexture { uint32_t resource; uint64_t offset, length; };
 	std::map<uint32_t, BufferTexture> m_bufferTextures; // (for the trace: where a texture over a buffer has its bytes)
