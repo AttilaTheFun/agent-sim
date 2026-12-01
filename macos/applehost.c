@@ -1434,6 +1434,8 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		}
 		else
 			LOG("applehost: bsd %ld (%lx, %lx, %lx, %lx) from %llx\n", nr, args[0], args[1], args[2], args[3], mc->pc - 4);
+			if (nr == 305) // (psynch_cvwait: the mutex's generation, the flags, then the time to wait: seconds, nanoseconds)
+				LOG("applehost:   cvwait: %lx, %lx; %ld s %ld ns\n", args[4], args[5], args[6], args[7]);
 	}
 	{
 		// A path that is no address at all (softwareupdated unlinks NULL): XNU answers EFAULT; the emulation reads it
