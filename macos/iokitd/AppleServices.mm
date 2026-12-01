@@ -815,7 +815,7 @@ public:
 					// levels after it, so its size divided by the height is no stride)
 					hostTexture(reference, number, after + 4, levels > 1 ? *(const uint64_t*) (asked + 0x90) : size, *(const uint64_t*) (asked + 0x98));
 					if (getenv("IOKITD_TRACE"))
-						fprintf(stderr, "iokitd: GPU texture %u is resource %u: type %u, format %u, usage 0x%x, %u by %u, %zu level(s)\n", reference, number, after[4] & 0xf,
+						fprintf(stderr, "iokitd: GPU client %p: texture %u is resource %u: type %u, format %u, usage 0x%x, %u by %u, %zu level(s)\n", this, reference, number, after[4] & 0xf,
 							*(const uint16_t*) (after + 5), *(const uint32_t*) (after + 7), *(const uint32_t*) (after + 11), *(const uint32_t*) (after + 15), levels);
 				}
 				uint64_t* words = (uint64_t*) out;
@@ -1197,6 +1197,8 @@ private:
 		vkmtl::Writer gone;
 		gone.u64(m_hostBase | kHostTexture | reference);
 		to->send(vkmtl::kObjectDelete, gone.bytes);
+		if (getenv("IOKITD_TRACE"))
+			fprintf(stderr, "iokitd: GPU client %p: texture %u is forgotten\n", this, reference);
 		m_hostTextures.erase(reference);
 		m_hostUploads.erase(reference);
 		m_viewOf.erase(reference);
@@ -1598,7 +1600,7 @@ private:
 				// (no color: the host would refuse the pass for it. Why the plugin names such a texture here is
 				// not known yet.)
 				if (getenv("IOKITD_TRACE"))
-					fprintf(stderr, "iokitd: GPU pass: color %d is texture %u of format %u, a depth or stencil texture: left out\n", i, reference, m_formats[reference]);
+					fprintf(stderr, "iokitd: GPU client %p: pass: color %d is texture %u of format %u, a depth or stencil texture: left out\n", this, i, reference, m_formats[reference]);
 				continue;
 			}
 			pass.color[i].texture = m_hostBase | kHostTexture | reference;
