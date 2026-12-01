@@ -346,3 +346,22 @@ if "onto itself: the child keeps it" not in s:
 						}
 """)
     open(p, "w").write(s)
+
+# A program that marks every descriptor close-on-exec before it starts another (sudo does, from 3 up, with
+# fcntl(F_SETFD)) marked the emulation's own too: the socket to darlingserver and the pipe that says the process
+# lives, which the next program inherits by number. That program then died at once ("Bad system call" under sudo).
+# The emulation's descriptors keep their flags, as posix_spawn's close-on-exec default already leaves them.
+p = src + "/xnu_syscall/bsd/impl/fcntl/fcntl.c"
+s = open(p).read()
+if "the emulation's own descriptors keep their flags" not in s:
+    old = """		case F_SETFD:
+			if (arg & ~FD_CLOEXEC)
+				return -EINVAL;
+"""
+    assert s.count(old) == 1
+    s = s.replace(old, old + """			if (guard_table_check(fd, guard_flag_prevent_close))
+				return 0; // the emulation's own descriptors keep their flags
+""")
+    if "common/guarded/table.h" not in s:
+        s = s.replace("#include <darling/emulation/common/simple.h>\n", "#include <darling/emulation/common/simple.h>\n#include <darling/emulation/common/guarded/table.h>\n", 1)
+    open(p, "w").write(s)
