@@ -50,6 +50,7 @@ memfds, and the iOS-simulator exports. Twelve files conflicted:
 | libpthread | The main thread's structure belongs to the dyld that started the process; `dyld_sim`'s left its `thread_id` 0, so error-checking mutexes refused the main thread (`EDEADLK`; backboardd aborted in IOHIDEventSystem). Sets it. |
 | mldr (`darling.patch`) | XNU's per-exec `apple[]` strings Darling left as TODOs: `stack_guard`, `malloc_entropy`, `executable_cdhash`, `executable_boothash` (libmalloc's xzone allocator aborts without the last). |
 | libnetwork | Did not link on arm64 (nor did CFNetwork or Ruby's bundles): AArch64 GlobalMerge folded the static default contexts its asm aliases name. |
+| libkqueue `vnode.c`, xnu emulation `inotify_init.c` | No file was ever watched on arm64: every `EVFILT_VNODE` registration failed with `EINVAL` (libdispatch calls that a bug in its client and stops the process when the source is one it must have; Apple's own simulator's backboardd, run in a macOS container, stopped there every ten seconds). Three faults. The two inotify calls libkqueue makes directly used x86-64's system call numbers. They went through `__linux_syscall()`, declared variadic and defined with seven fixed arguments: on Darwin's arm64 ABI variadic arguments go on the stack and the function reads registers. And `inotify_init()`, where Linux has only `inotify_init1` (arm64), called it without returning its descriptor. |
 
 ## Smoke test
 
