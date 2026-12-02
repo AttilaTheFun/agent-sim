@@ -1491,7 +1491,7 @@ static void answer(struct linux_mcontext* mc, long ret)
 // they were started in. Bazel's process-wrapper waits until a command's group holds only its leader: one grandchild
 // that had outlived its parent, and no action ever finished. So in process 1: the processes launchd itself starts
 // are noted (posix_spawn), and a zombie child that is none of them is waited for here, on launchd's way into a
-// system call (a child's end sends it SIGCHLD, so it comes this way), at most every 20 ms.
+// system call (a child's end sends it SIGCHLD, so it comes this way), at most every 100 ms.
 static uint8_t launchd_started[1 << 19]; // one bit for each process ID (Linux's largest is 2^22)
 static int launchd_starting;
 static void note_started(long pid)
@@ -1507,27 +1507,42 @@ static void reap_orphans(void)
 	if (linux_syscall(1 /* CLOCK_MONOTONIC */, (long) &now, 0, 0, 0, 0, 113 /* clock_gettime */) != 0)
 		return;
 	uint64_t t = (uint64_t) now.seconds * 1000 + now.nanoseconds / 1000000, before = __atomic_load_n(&last, __ATOMIC_RELAXED);
-	if (t - before < 20 || __atomic_load_n(&launchd_starting, __ATOMIC_ACQUIRE) || __atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE))
+	if (t - before < 100 || __atomic_load_n(&launchd_starting, __ATOMIC_ACQUIRE) || __atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE))
 		return;
 	__atomic_store_n(&last, t, __ATOMIC_RELAXED);
-	// (the main thread's children: where Linux puts a process it hands to process 1)
-	char list[4096];
-	long fd = linux_syscall(-100, (long) "/proc/1/task/1/children", 0 /* O_RDONLY */, 0, 0, 0, 56 /* openat */);
-	long length = fd >= 0 ? linux_syscall(fd, (long) list, sizeof(list) - 1, 0, 0, 0, 63 /* read */) : 0;
-	if (fd >= 0)
-		linux_syscall(fd, 0, 0, 0, 0, 0, LINUX_NR_close);
-	for (long at = 0; at < length; )
-	{
-		long pid = 0;
-		while (at < length && list[at] >= '0' && list[at] <= '9')
-			pid = pid * 10 + (list[at++] - '0');
-		while (at < length && (list[at] < '0' || list[at] > '9'))
-			at++;
-		if (pid <= 1 || pid >= (long) sizeof(launchd_started) * 8 || (launchd_started[pid >> 3] & (1 << (pid & 7))))
-			continue;
-		// (not launchd's own: gone if it has ended, left alone if it still runs)
-		linux_syscall(pid, 0, 1 /* WNOHANG */, 0, 0, 0, 260 /* wait4 */);
-	}
+	// (Every process's state and parent, from /proc: this kernel has no list of a process's children there.)
+	long directory = linux_syscall(-100, (long) "/proc", 0x4000 /* O_DIRECTORY, on arm64 */, 0, 0, 0, 56 /* openat */);
+	char entries[8192];
+	for (long length; directory >= 0 && (length = linux_syscall(directory, (long) entries, sizeof(entries), 0, 0, 0, 61 /* getdents64 */)) > 0; )
+		for (long at = 0; at < length; )
+		{
+			// (a record: the inode and an offset, 8 bytes each, its length in 2, the type, then the name)
+			const char* name = entries + at + 19;
+			at += *(const uint16_t*) (entries + at + 16);
+			long pid = 0;
+			for (const char* c = name; *c >= '0' && *c <= '9'; c++)
+				pid = pid * 10 + (*c - '0');
+			if (name[0] < '1' || name[0] > '9' || pid <= 1 || pid >= (long) sizeof(launchd_started) * 8
+				|| (launchd_started[pid >> 3] & (1 << (pid & 7))))
+				continue;
+			char path[40] = "/proc/", stat[512];
+			int k = 6;
+			for (const char* c = name; *c >= '0' && *c <= '9' && k < 30; c++)
+				path[k++] = *c;
+			memcpy(path + k, "/stat", 6);
+			long fd = linux_syscall(-100, (long) path, 0 /* O_RDONLY */, 0, 0, 0, 56 /* openat */);
+			long got = fd >= 0 ? linux_syscall(fd, (long) stat, sizeof(stat) - 1, 0, 0, 0, 63 /* read */) : 0;
+			if (fd >= 0)
+				linux_syscall(fd, 0, 0, 0, 0, 0, LINUX_NR_close);
+			// ("ID (name) state parent ...": the name may hold parentheses of its own, so from its last one)
+			long end = got;
+			while (end > 0 && stat[end - 1] != ')')
+				end--;
+			if (end > 0 && end + 4 < got && stat[end] == ' ' && stat[end + 1] == 'Z' && stat[end + 2] == ' ' && stat[end + 3] == '1' && stat[end + 4] == ' ')
+				linux_syscall(pid, 0, 1 /* WNOHANG */, 0, 0, 0, 260 /* wait4 */);
+		}
+	if (directory >= 0)
+		linux_syscall(directory, 0, 0, 0, 0, 0, LINUX_NR_close);
 	__atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
 }
 
