@@ -452,3 +452,15 @@ if "Darwin's SEEK_HOLE" not in s:
 #ifdef __NR__llseek
 """, 1)
     open(p, "w").write(s)
+
+# What the emulation has to say (an fsctl it does not have, a proc_info flavor) goes to the program's standard error,
+# not its standard output: `swift package dump-package` printed "fsctl: unsupported request ..." before its JSON,
+# and rules_swift_package_manager could not read a package it had just fetched.
+p = src + "/common/simple.c"
+s = open(p).read()
+old = "	LINUX_SYSCALL3(__NR_write, 1, buffer, __simple_strlen(buffer));\n}\n\n__attribute__ ((visibility (\"default\")))\nvoid __simple_kprintf("
+if old in s:
+    s = s.replace(old, old.replace("__NR_write, 1,", "__NR_write, 2,"), 1)
+    open(p, "w").write(s)
+else:
+    assert "__NR_write, 2, buffer, __simple_strlen(buffer));\n}\n\n__attribute__ ((visibility (\"default\")))\nvoid __simple_kprintf(" in s, "simple.c: __simple_printf is not as expected"
