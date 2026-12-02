@@ -122,7 +122,7 @@ bit, iokitd's commands go to a Mac's Metal instead:
 
 1. In the container, before the boot: `python3 -u macos/metalhost/relay.py /tmp/macos-mtlvk.sock <port>` (a port of
    the container that a Mac can reach: a Nimbus lease's forwarded one). It keeps the buffers' memory, which no Mac
-   across a network can map, in step both ways.
+   across a network can map, in step both ways. Start one afresh for each boot.
 2. On a Mac (a Nimbus macOS VM): `swiftc -O -o metalhost macos/metalhost/main.swift`, then
    `metalhost --connect <container's address>:<port>` in a loop (it ends when a boot does; from a Nimbus VM the
    container's forwarded port is at 192.168.64.1).

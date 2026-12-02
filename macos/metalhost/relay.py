@@ -10,7 +10,7 @@
 #
 #   relay.py <unix socket path> <tcp port>
 #
-# iokitd connects to the path (IOKITD_MTLVK_SOCKET; macos/boot.sh leaves it alone when the path already listens),
+# iokitd connects to the path (IOKITD_MTLVK_SOCKET; macos/boot.sh leaves it alone with METAL_HOST_READY=1),
 # the host dials the port (a Nimbus VM reaches a container's forwarded port, not the other way round). One iokitd
 # and one host at a time; when either goes, both are closed and the next pair is waited for.
 # (A development tool: its place in the end is inside iokitd.)
@@ -161,6 +161,25 @@ def main():
                 latest["host"] = host
 
     threading.Thread(target=take_hosts, daemon=True).start()
+
+    # (A relay whose socket is no longer the one at its path, removed or replaced by a boot that started mtlvk, would
+    # go on taking hosts that no program ever reaches: a boot beside it then draws nothing. It ends instead; a
+    # relay is started afresh for a boot.)
+    own = os.stat(path).st_ino
+
+    def watch_path():
+        import time
+        while True:
+            time.sleep(2)
+            try:
+                same = os.stat(path).st_ino == own
+            except OSError:
+                same = False
+            if not same:
+                print(f"relay: {path} is no longer this relay's socket: ended", flush=True)
+                os._exit(1)
+
+    threading.Thread(target=watch_path, daemon=True).start()
     while True:
         program, _ = programs.accept()
         with waiting:
