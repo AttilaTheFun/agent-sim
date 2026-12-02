@@ -11,6 +11,7 @@
 //
 //   metalhost --connect <host>:<port>     dial a relay that listens (a Nimbus VM reaches a container this way)
 //   metalhost --listen <port>             or wait for one
+//   (METALHOST_PATCH=<file> changes a bound buffer's bytes before a draw: see `patches`)
 //   metalhost --replay <file>             or do again what METALHOST_RECORD=<file> kept of an earlier run (every
 //                                         message as it came), answering no one: seconds, where the program that
 //                                         drew takes minutes, for looking at one drawing again and again
@@ -158,6 +159,41 @@ final class Host {
     var gpuOwned: Set<UInt64> = []             // linked textures a command buffer has written
     var current: [String: (UInt64, Int)] = [:]  // the render pass's buffers now ("f3" -> buffer, offset), for METALHOST_HEX
     var hexing = false
+    /// METALHOST_PATCH=<file>: bytes of a bound buffer changed before a draw, for trying a shader with inputs of one's
+    /// choosing while everything else is the record's. A line: `<command buffer, hex> <draw, from 1> <slot: v0, f0,
+    /// f3, ...> <offset from where the slot is bound> <bytes, hex>`; `#` starts a comment. The bytes are written into
+    /// the buffer itself when that draw is reached, so they are what the GPU reads when the command buffer runs
+    /// (every draw that reads those bytes sees them, and so do later command buffers). Not for bytes given inline
+    /// (setVertexBytes, setFragmentBytes).
+    struct Patch { let commandBuffer: UInt64; let draw: Int; let slot: String; let offset: Int; let bytes: [UInt8] }
+    lazy var patches: [Patch] = {
+        guard let path = ProcessInfo.processInfo.environment["METALHOST_PATCH"], let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
+        var found: [Patch] = []
+        for line in text.split(separator: "\n") {
+            let words = line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first?.split(separator: " ") ?? []
+            guard words.count >= 5, let cb = UInt64(words[0], radix: 16), let draw = Int(words[1]), let offset = Int(words[3]) else {
+                if !words.isEmpty { complain("METALHOST_PATCH: not understood: \(line)") }
+                continue
+            }
+            let digits = Array(words[4...].joined())
+            var bytes: [UInt8] = []
+            var i = 0
+            while i + 1 < digits.count, let byte = UInt8(String(digits[i ... i + 1]), radix: 16) { bytes.append(byte); i += 2 }
+            found.append(Patch(commandBuffer: cb, draw: draw, slot: String(words[2]), offset: offset, bytes: bytes))
+        }
+        return found
+    }()
+    var commandBufferNow: UInt64 = 0
+    func patch() {
+        for p in patches where p.commandBuffer == commandBufferNow && p.draw == draws + 1 {
+            guard let (id, bound) = current[p.slot], let b = buffer(id), bound + p.offset >= 0, bound + p.offset + p.bytes.count <= b.length else {
+                complain("METALHOST_PATCH: draw \(p.draw) of \(String(p.commandBuffer, radix: 16)) has no buffer at \(p.slot) with room at \(p.offset)")
+                continue
+            }
+            p.bytes.withUnsafeBytes { memcpy(b.contents() + bound + p.offset, $0.baseAddress!, p.bytes.count) }
+            story.append("   patched \(p.slot)+\(p.offset): \(p.bytes.count) bytes")
+        }
+    }
     var draws = 0, drawLimit = Int.max        // METALHOST_LIMIT=<n>: the METALHOST_HEX command buffer stops drawing after n draws
     /// METALHOST_HEX=<command buffer, hex>: the first bytes of every buffer bound at each of its draws, into its story
     func hex() {
@@ -537,6 +573,7 @@ final class Host {
         story = []
         hexing = ProcessInfo.processInfo.environment["METALHOST_HEX"] == String(id, radix: 16)
         draws = 0
+        commandBufferNow = id
         drawLimit = hexing ? ProcessInfo.processInfo.environment["METALHOST_LIMIT"].flatMap { Int($0) } ?? Int.max : Int.max
         var blit: MTLBlitCommandEncoder?
         var render: MTLRenderCommandEncoder?
@@ -713,14 +750,14 @@ final class Host {
             case 45: render?.setDepthClipMode(cast(c.u32(), to: MTLDepthClipMode.self))
             case 46:
                 let primitive = cast(c.u32(), to: MTLPrimitiveType.self), start = Int(c.u32()), vertices = Int(c.u32()), instances = Int(c.u32()), base = Int(c.u32())
-                missing(); hex(); wroteBound(pipelineNow, all: false)
+                patch(); missing(); hex(); wroteBound(pipelineNow, all: false)
                 story.append("draw \(primitive.rawValue) \(start)+\(vertices) x\(instances) base \(base)")
                 draws += 1
                 if draws <= drawLimit { render?.drawPrimitives(type: primitive, vertexStart: start, vertexCount: vertices, instanceCount: max(1, instances), baseInstance: base) }
             case 47:
                 let primitive = cast(c.u32(), to: MTLPrimitiveType.self), indices = Int(c.u32()), type = cast(c.u32(), to: MTLIndexType.self), instances = Int(c.u32())
                 let indexBuffer = c.u64(), offset = c.int(), baseVertex = Int(c.i32()), baseInstance = Int(c.u32())
-                missing(); hex(); wroteBound(pipelineNow, all: false)
+                patch(); missing(); hex(); wroteBound(pipelineNow, all: false)
                 story.append("indexed \(primitive.rawValue) \(indices) type \(type.rawValue) x\(instances) in \(String(indexBuffer, radix: 16))+\(offset)/\(buffer(indexBuffer)?.length ?? -1) base \(baseVertex) \(baseInstance)")
                 draws += 1
                 if draws <= drawLimit, let b = buffer(indexBuffer) {
