@@ -742,6 +742,7 @@ final class Host {
             }
         }
         dumped += 1
+        if hexing, replaying { complain("story \(String(id, radix: 16)): \(story.joined(separator: "; "))"); exit(0) } // (a replay is for that one)
         if ProcessInfo.processInfo.environment["METALHOST_STORIES"] != nil { complain("story \(dumped) \(String(id, radix: 16)) status \(commands.status.rawValue): \(story.joined(separator: "; "))") }
         if let error = commands.error {
             complain("command buffer \(String(id, radix: 16)): \(error.localizedDescription): \(story.joined(separator: "; "))")
