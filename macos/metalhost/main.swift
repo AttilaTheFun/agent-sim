@@ -118,7 +118,15 @@ func complain(_ text: String) { FileHandle.standardError.write(("metalhost: " + 
 
 // (values of the GPU family's own, outside Metal's public enumerations: pixel formats, the bicubic filter)
 func format(_ raw: UInt32) -> MTLPixelFormat { unsafeBitCast(UInt(raw), to: MTLPixelFormat.self) }
-func cast<T>(_ raw: UInt32, to type: T.Type) -> T { unsafeBitCast(UInt(raw), to: T.self) }
+func cast<T>(_ raw: UInt32, to type: T.Type) -> T {
+    precondition(MemoryLayout<T>.size == MemoryLayout<UInt>.size, "cast: \(T.self) is not as wide as UInt")
+    return unsafeBitCast(UInt(raw), to: T.self)
+}
+// (a texture's four channels, a byte each: red, green, blue, alpha)
+func channels(_ packed: UInt32) -> MTLTextureSwizzleChannels {
+    func one(_ byte: UInt32) -> MTLTextureSwizzle { MTLTextureSwizzle(rawValue: UInt8(byte & 0xff)) ?? .zero }
+    return MTLTextureSwizzleChannels(red: one(packed), green: one(packed >> 8), blue: one(packed >> 16), alpha: one(packed >> 24))
+}
 
 struct Link { let buffer: UInt64; let offset: Int; let bytesPerRow: Int }
 
@@ -152,10 +160,7 @@ final class Host {
         let swizzle = r.u32()
         _ = r.u32()
         d.resourceOptions = MTLResourceOptions(rawValue: UInt(options))
-        if swizzle != 0 {
-            d.swizzle = MTLTextureSwizzleChannels(red: cast(swizzle & 0xff, to: MTLTextureSwizzle.self), green: cast((swizzle >> 8) & 0xff, to: MTLTextureSwizzle.self),
-                                                  blue: cast((swizzle >> 16) & 0xff, to: MTLTextureSwizzle.self), alpha: cast(swizzle >> 24, to: MTLTextureSwizzle.self))
-        }
+        if swizzle != 0 { d.swizzle = channels(swizzle) }
         return d
     }
 
@@ -208,10 +213,8 @@ final class Host {
             let hasSwizzle = r.u32(), swizzle = r.u32()
             var made: MTLTexture?
             if let from = texture(parent) {
-                let channels = hasSwizzle != 0 ? MTLTextureSwizzleChannels(red: cast(swizzle & 0xff, to: MTLTextureSwizzle.self), green: cast((swizzle >> 8) & 0xff, to: MTLTextureSwizzle.self),
-                    blue: cast((swizzle >> 16) & 0xff, to: MTLTextureSwizzle.self), alpha: cast(swizzle >> 24, to: MTLTextureSwizzle.self)) : from.swizzle
                 made = from.makeTextureView(pixelFormat: pixelFormat, textureType: type, levels: levelStart ..< levelStart + max(1, levelCount),
-                                            slices: sliceStart ..< sliceStart + max(1, sliceCount), swizzle: channels)
+                                            slices: sliceStart ..< sliceStart + max(1, sliceCount), swizzle: hasSwizzle != 0 ? channels(swizzle) : from.swizzle)
                 if let link = links[parent] { links[id] = link }
             }
             if let made { objects[id] = made }
