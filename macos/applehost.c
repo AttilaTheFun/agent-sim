@@ -4346,7 +4346,25 @@ int main(int argc, const char** argv, const char** envp, const char** apple)
 	*kernel->app_handler_exit = app_handler_exit;
 	if (!trap_system_calls())
 		return 71;
-	if (verbose)
+	// <root>/private/var/db/applehost-faults holds a word: a program with it in its path says its faults (to its
+	// standard error, where a build shows them) without the rest of the trace, which a Java server does not survive
+	bool say_faults = verbose;
+	if (!say_faults)
+	{
+		char word[64] = "";
+		int fd = open("/private/var/db/applehost-faults", O_RDONLY);
+		if (fd >= 0)
+		{
+			long n = read(fd, word, sizeof(word) - 1);
+			close(fd);
+			word[n > 0 ? n : 0] = 0;
+			char* end = strchr(word, '\n');
+			if (end)
+				*end = 0;
+			say_faults = word[0] && argc > 0 && strstr(argv[0], word);
+		}
+	}
+	if (say_faults)
 		report_faults();
 	if (verbose)
 		LOG("applehost: the program at 0x%llx, Apple's dyld at 0x%llx, entry 0x%llx\n", program, dyld, entry);
