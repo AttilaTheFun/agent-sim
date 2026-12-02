@@ -621,24 +621,69 @@ static void client_memory_words(uint32_t connection, uint32_t reply_port, char* 
 // into iokitd's: when the buffer is made, and before every submission of commands on the connection (trap 0).
 // WindowServer makes such buffers over the pictures and the text other programs share with it; drawn from
 // iokitd's empty memory, they were nothing. (Read through the kernel: the program may have unmapped the pages.)
-static struct { uint32_t connection; uint64_t from, to, length; } own_buffers[512];
+// Only what the program has changed since the last time is copied: iokitd's memory is also where the GPU's host
+// leaves what it draws into a texture over such a buffer (SwiftUI's renderer keeps the distance field and the masks
+// of an icon in one, and never writes them itself), and on a Mac those are the same pages. Copied whole before every
+// submission, the program's untouched zeros went over what the GPU had drawn a command buffer earlier, and an app
+// icon lost its highlights and its shadow. `seen` is what the program's pages held when last looked at.
+static struct { uint32_t connection; uint64_t from, to, length, seen; } own_buffers[512];
 
 static void own_buffers_sync(uint32_t connection, int only)
 {
+	enum { kPiece = 0x40000, kPage = 0x4000 };
 	long mem = -1;
+	uint8_t* piece = 0;
 	for (int i = only >= 0 ? only : 0; i < (int) (sizeof(own_buffers) / sizeof(own_buffers[0])); i++)
 	{
 		if (own_buffers[i].length && own_buffers[i].connection == connection)
 		{
 			if (mem < 0)
 				mem = linux_syscall(-100, (long) "/proc/self/mem", 0, 0, 0, 0, 56 /* openat */);
-			long got = mem >= 0 ? linux_syscall(mem, (long) own_buffers[i].to, (long) own_buffers[i].length, (long) own_buffers[i].from, 0, 0, 67 /* pread64 */) : -1;
-			if (got != (long) own_buffers[i].length)
-				own_buffers[i].length = 0; // (gone: the memory, or what it was copied to)
+			if (!piece)
+			{
+				long mapped = linux_syscall(0, kPiece, 3 /* read, write */, 0x22 /* private, anonymous */, -1, 0, 222 /* mmap */);
+				piece = mapped > 0 || mapped < -4095 ? (uint8_t*) mapped : 0;
+			}
+			if (!own_buffers[i].seen)
+			{
+				long mapped = linux_syscall(0, (long) own_buffers[i].length, 3, 0x22, -1, 0, 222 /* mmap */);
+				own_buffers[i].seen = mapped > 0 || mapped < -4095 ? (uint64_t) mapped : 0;
+			}
+			uint8_t* seen = (uint8_t*) own_buffers[i].seen;
+			uint8_t* to = (uint8_t*) own_buffers[i].to;
+			int gone = mem < 0 || !piece || !seen;
+			for (uint64_t at = 0; !gone && at < own_buffers[i].length; at += kPiece)
+			{
+				uint64_t n = own_buffers[i].length - at < kPiece ? own_buffers[i].length - at : kPiece;
+				if (linux_syscall(mem, (long) piece, (long) n, (long) (own_buffers[i].from + at), 0, 0, 67 /* pread64 */) != (long) n)
+				{
+					gone = 1;
+					break;
+				}
+				for (uint64_t page = 0; page < n; page += kPage)
+				{
+					uint64_t m = n - page < kPage ? n - page : kPage;
+					if (memcmp(piece + page, seen + at + page, m) != 0)
+					{
+						memcpy(seen + at + page, piece + page, m);
+						memcpy(to + at + page, piece + page, m);
+					}
+				}
+			}
+			if (gone)
+			{
+				// (gone: the memory, or what it was copied to)
+				if (own_buffers[i].seen)
+					linux_syscall((long) own_buffers[i].seen, (long) own_buffers[i].length, 0, 0, 0, 0, 215 /* munmap */);
+				own_buffers[i].seen = 0;
+				own_buffers[i].length = 0;
+			}
 		}
 		if (only >= 0)
 			break;
 	}
+	if (piece)
+		linux_syscall((long) piece, kPiece, 0, 0, 0, 0, 215 /* munmap */);
 	if (mem >= 0)
 		linux_syscall(mem, 0, 0, 0, 0, 0, 57 /* close */);
 }
@@ -650,7 +695,12 @@ static void own_buffer_made(uint32_t connection, uint64_t from, uint64_t to, uin
 	{
 		// (the same pages again: the buffer that was over them is gone)
 		if (own_buffers[i].length && own_buffers[i].connection == connection && own_buffers[i].from == from)
+		{
+			if (own_buffers[i].seen)
+				linux_syscall((long) own_buffers[i].seen, (long) own_buffers[i].length, 0, 0, 0, 0, 215 /* munmap */);
+			own_buffers[i].seen = 0;
 			own_buffers[i].length = 0;
+		}
 		if (slot < 0 && !own_buffers[i].length)
 			slot = i;
 	}
@@ -660,6 +710,7 @@ static void own_buffer_made(uint32_t connection, uint64_t from, uint64_t to, uin
 	own_buffers[slot].from = from;
 	own_buffers[slot].to = to;
 	own_buffers[slot].length = length;
+	own_buffers[slot].seen = 0;
 	own_buffers_sync(connection, slot);
 	if (verbose)
 		LOG("applehost[%d]: a GPU buffer over the program's memory at 0x%llx, 0x%llx bytes, is kept in step at 0x%llx\n", trace_pid,
