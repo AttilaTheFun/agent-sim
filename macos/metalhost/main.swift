@@ -157,6 +157,7 @@ final class Host {
     /// METALHOST_HEX=<command buffer, hex>: the first bytes of every buffer bound at each of its draws, into its story
     func hex() {
         guard hexing else { return }
+        if let wanted = needs[pipelineNow] { story.append("   reads " + wanted.map { "\($0) (\(bindingNames["\(pipelineNow):\($0)"] ?? "?"))" }.joined(separator: ", ")) }
         for (slot, (id, offset)) in current.sorted(by: { $0.key < $1.key }) {
             guard let b = buffer(id), offset < b.length else { continue }
             let n = min(160, b.length - offset)
