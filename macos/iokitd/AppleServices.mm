@@ -1577,6 +1577,22 @@ private:
 		made.u64(m_hostBase | kHostSampler | reference).put(&sampler, sizeof(sampler));
 		std::vector<uint8_t> answer;
 		bool taken = to->call(vkmtl::kSamplerNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+		if (!taken && (sampler.minFilter > 1 || sampler.magFilter > 1))
+		{
+			// (A filter beyond Metal's public two, the GPU family's bicubic one (2): mtlvk has none and refuses the
+			// sampler. Bound as no sampler, what is drawn with it samples nothing: an app icon's shadows and the
+			// lighting of its shapes, which actool draws with it, were not there. With the linear filter in its
+			// place they are, a little softer than a Mac draws them: an approximation, said in the trace.)
+			if (sampler.minFilter > 1)
+				sampler.minFilter = 1;
+			if (sampler.magFilter > 1)
+				sampler.magFilter = 1;
+			vkmtl::Writer again;
+			again.u64(m_hostBase | kHostSampler | reference).put(&sampler, sizeof(sampler));
+			taken = to->call(vkmtl::kSamplerNew, again.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: GPU sampler %u: a bicubic filter, linear at the host\n", reference);
+		}
 		if (taken)
 			m_hostSamplers[reference] = true;
 		if (getenv("IOKITD_TRACE"))
@@ -2335,13 +2351,11 @@ private:
 			}
 			else if (to && inPass && command == 0x9 && size - 8 >= 14)
 			{
-				// drawIndexedPrimitives with instances, small: as 0x7, then how many instances and the base vertex (16
-				// bits each). (The base vertex was left at 0: nine draws of an app icon's render have 256, the ones
-				// that light its foreground shapes, which then drew the first quad's vertices again.)
+				// drawIndexedPrimitives with instances, small: as 0x7, then how many instances (16 bits) and 16 bits more,
+				// 0 or 256, not understood (taken for the base vertex, an app icon's render came out the same)
 				const uint8_t* a = stream + at + 8;
 				struct { uint32_t primitive, indexCount, indexType, instanceCount; uint64_t indexBuffer, indexOffset; int32_t baseVertex; uint32_t baseInstance; } draw =
-					{ *(const uint16_t*) a, *(const uint16_t*) (a + 8), *(const uint16_t*) (a + 2), *(const uint16_t*) (a + 12), hostBufferFor(*(const uint32_t*) (a + 4)), *(const uint16_t*) (a + 10),
-						size - 8 >= 16 ? *(const int16_t*) (a + 14) : 0, 0 };
+					{ *(const uint16_t*) a, *(const uint16_t*) (a + 8), *(const uint16_t*) (a + 2), *(const uint16_t*) (a + 12), hostBufferFor(*(const uint32_t*) (a + 4)), *(const uint16_t*) (a + 10), 0, 0 };
 				if (draw.indexType <= 1 && draw.indexBuffer)
 					commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
 				else
