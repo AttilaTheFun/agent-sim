@@ -145,6 +145,8 @@ final class Host {
     var bound: Set<String> = []                // what the render pass being built has bound
     var pipelineNow: UInt64 = 0
     var told: Set<String> = []
+    var dumped = 0
+    var drawn: Set<UInt64> = []
     var story: [String] = []                   // the command buffer being built, in short
 
     init(device: MTLDevice, wire: Wire) { self.device = device; self.wire = wire }
@@ -431,6 +433,7 @@ final class Host {
 
     // A texture is used by the command buffer being built: one over a buffer's bytes is given them first
     func use(_ id: UInt64, writes: Bool) -> MTLTexture? {
+        if writes { drawn.insert(id) }
         guard let t = texture(id) else { return nil }
         if let link = links[id], let backing = buffer(link.buffer) {
             if !uploaded.contains(id) {
@@ -475,7 +478,7 @@ final class Host {
             done(id, status: 5, error: 1, start: 0, end: 0)
             return
         }
-        before = [:]; uploaded = []; written = []
+        before = [:]; uploaded = []; written = []; drawn = []
         story = []
         var blit: MTLBlitCommandEncoder?
         var render: MTLRenderCommandEncoder?
@@ -692,7 +695,26 @@ final class Host {
             }
         }
         before = [:]
-        if ProcessInfo.processInfo.environment["METALHOST_STORIES"] != nil { complain("story \(String(id, radix: 16)) status \(commands.status.rawValue): \(story.joined(separator: "; "))") }
+        // METALHOST_DUMP=<directory>: every texture this command buffer may have written, as raw bytes
+        // (<command buffer>-<texture>-<width>x<height>-f<format>.raw), for looking at a drawing pass by pass
+        if let directory = ProcessInfo.processInfo.environment["METALHOST_DUMP"], commands.error == nil {
+            for id in drawn.sorted() {
+                guard let t = texture(id), t.textureType == .type2D, t.sampleCount == 1, t.storageMode != .private, t.width >= 64, t.width <= 1280 else { continue }
+                let size: Int
+                switch t.pixelFormat.rawValue {
+                case 1, 10: size = 1
+                case 65, 70, 71, 80, 81, 90, 55: size = 4
+                case 115, 105, 110: size = 8
+                case 125: size = 16
+                default: continue
+                }
+                var bytes = [UInt8](repeating: 0, count: t.width * t.height * size)
+                t.getBytes(&bytes, bytesPerRow: t.width * size, from: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0)
+                FileManager.default.createFile(atPath: "\(directory)/\(String(format: "%05d", dumped))-\(String(id, radix: 16))-\(t.width)x\(t.height)-f\(t.pixelFormat.rawValue).raw", contents: Data(bytes))
+            }
+        }
+        dumped += 1
+        if ProcessInfo.processInfo.environment["METALHOST_STORIES"] != nil { complain("story \(dumped) \(String(id, radix: 16)) status \(commands.status.rawValue): \(story.joined(separator: "; "))") }
         if let error = commands.error {
             complain("command buffer \(String(id, radix: 16)): \(error.localizedDescription): \(story.joined(separator: "; "))")
             // (a queue whose command buffer hung the GPU has its later ones ignored: a new one in its place)
