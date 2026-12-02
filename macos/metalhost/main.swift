@@ -455,7 +455,7 @@ final class Host {
 
     // A texture is used by the command buffer being built: one over a buffer's bytes is given them first
     func use(_ id: UInt64, writes: Bool) -> MTLTexture? {
-        if writes { drawn.insert(id) }
+        if writes || (hexing && replaying) { drawn.insert(id) } // (a replay's examined command buffer: what it reads is dumped too)
         guard let t = texture(id) else { return nil }
         if let link = links[id], let backing = buffer(link.buffer) {
             if !uploaded.contains(id) {
