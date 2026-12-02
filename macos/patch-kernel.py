@@ -377,3 +377,51 @@ if "return inotify_init1(0);" not in s:
     assert s.count(old) == 1
     s = s.replace(old, "		return inotify_init1(0);\n")
     open(p, "w").write(s)
+
+# kern.proc lists a process that has ended and is not yet waited for, as XNU does: the emulation left out every
+# process the server no longer has a task for, and a zombie has none. Bazel's process-wrapper waits for a spawned
+# command's process group by asking for the group's processes until only its leader, by then a zombie, is left;
+# given no process at all it stopped with "Must have found the group leader at least" and no action ever ran.
+p = src + "/xnu_syscall/bsd/helper/misc/sysctl_proc.c"
+s = open(p).read()
+if "proc_is_zombie" not in s:
+    old = "static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)\n{\n"
+    assert old in s
+    s = s.replace(old, """static bool proc_is_zombie(const char* name)
+{
+	char path[56];
+	char stat[1024];
+	__simple_sprintf(path, "/proc/%s/stat", name);
+	if (!read_string(path, stat, sizeof(stat)))
+		return false;
+	// (pid, the name in parentheses, which may hold parentheses and spaces of its own, then the state)
+	const char* end = strrchr(stat, ')');
+	return end != NULL && end[1] == ' ' && end[2] == 'Z';
+}
+
+""" + old, 1)
+    old = """	if (dserver_rpc_task_is_64_bit(kinfo->kinfo.kp_proc.p_pid, &is_64_bit) < 0) {
+		goto retnull;
+	}
+"""
+    assert old in s
+    s = s.replace(old, """	if (dserver_rpc_task_is_64_bit(kinfo->kinfo.kp_proc.p_pid, &is_64_bit) < 0) {
+		if (!proc_is_zombie(name))
+			goto retnull;
+		is_64_bit = true;
+	}
+""", 1)
+    old = """			if (dserver_rpc_task_is_64_bit(pid, &is_64_bit) < 0)
+			{
+				pos += dent->d_reclen;
+				continue;
+			}
+"""
+    assert old in s
+    s = s.replace(old, """			if (dserver_rpc_task_is_64_bit(pid, &is_64_bit) < 0 && !proc_is_zombie(dent->d_name))
+			{
+				pos += dent->d_reclen;
+				continue;
+			}
+""", 1)
+    open(p, "w").write(s)
