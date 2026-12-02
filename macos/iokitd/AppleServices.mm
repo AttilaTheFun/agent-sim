@@ -2335,10 +2335,13 @@ private:
 			}
 			else if (to && inPass && command == 0x9 && size - 8 >= 14)
 			{
-				// drawIndexedPrimitives with instances, small: as 0x7, then how many instances (16 bits)
+				// drawIndexedPrimitives with instances, small: as 0x7, then how many instances and the base vertex (16
+				// bits each). (The base vertex was left at 0: nine draws of an app icon's render have 256, the ones
+				// that light its foreground shapes, which then drew the first quad's vertices again.)
 				const uint8_t* a = stream + at + 8;
 				struct { uint32_t primitive, indexCount, indexType, instanceCount; uint64_t indexBuffer, indexOffset; int32_t baseVertex; uint32_t baseInstance; } draw =
-					{ *(const uint16_t*) a, *(const uint16_t*) (a + 8), *(const uint16_t*) (a + 2), *(const uint16_t*) (a + 12), hostBufferFor(*(const uint32_t*) (a + 4)), *(const uint16_t*) (a + 10), 0, 0 };
+					{ *(const uint16_t*) a, *(const uint16_t*) (a + 8), *(const uint16_t*) (a + 2), *(const uint16_t*) (a + 12), hostBufferFor(*(const uint32_t*) (a + 4)), *(const uint16_t*) (a + 10),
+						size - 8 >= 16 ? *(const int16_t*) (a + 14) : 0, 0 };
 				if (draw.indexType <= 1 && draw.indexBuffer)
 					commands.command(vkmtl::kRenderDrawIndexed, &draw, sizeof(draw));
 				else
