@@ -146,6 +146,18 @@ final class Host {
     var pipelineNow: UInt64 = 0
     var told: Set<String> = []
     var dumped = 0
+    var current: [String: (UInt64, Int)] = [:]  // the render pass's buffers now ("f3" -> buffer, offset), for METALHOST_HEX
+    var hexing = false
+    /// METALHOST_HEX=<command buffer, hex>: the first bytes of every buffer bound at each of its draws, into its story
+    func hex() {
+        guard hexing else { return }
+        for (slot, (id, offset)) in current.sorted(by: { $0.key < $1.key }) {
+            guard let b = buffer(id), offset < b.length else { continue }
+            let n = min(160, b.length - offset)
+            let bytes = UnsafeBufferPointer(start: (b.contents() + offset).assumingMemoryBound(to: UInt8.self), count: n)
+            story.append("   \(slot)@\(offset): " + stride(from: 0, to: n, by: 4).map { i in bytes[i ..< min(i + 4, n)].map { String(format: "%02x", $0) }.joined() }.joined(separator: " "))
+        }
+    }
     var drawn: Set<UInt64> = []
     var story: [String] = []                   // the command buffer being built, in short
 
@@ -480,6 +492,7 @@ final class Host {
         }
         before = [:]; uploaded = []; written = []; drawn = []
         story = []
+        hexing = ProcessInfo.processInfo.environment["METALHOST_HEX"] == String(id, radix: 16)
         var blit: MTLBlitCommandEncoder?
         var render: MTLRenderCommandEncoder?
         var compute: MTLComputeCommandEncoder?
@@ -547,7 +560,7 @@ final class Host {
                 if layers != 0 { pass.renderTargetArrayLength = layers }
                 if samples != 0 { pass.defaultRasterSampleCount = samples }
                 render = commands.makeRenderCommandEncoder(descriptor: pass)
-                bound = []
+                bound = []; current = [:]
                 story.append("pass " + (0 ..< 8).compactMap { i in pass.colorAttachments[i].texture.map { "c\(i)=\($0.label ?? "") \($0.width)x\($0.height) format \($0.pixelFormat.rawValue) s\($0.sampleCount) load \(pass.colorAttachments[i].loadAction.rawValue) store \(pass.colorAttachments[i].storeAction.rawValue)\(pass.colorAttachments[i].resolveTexture.map { " resolve " + ($0.label ?? "") } ?? "")" } }.joined(separator: ", ")
                              + (pass.depthAttachment.texture != nil ? " depth" : "") + (pass.stencilAttachment.texture != nil ? " stencil" : ""))
             case 10: // CS_BEGIN
@@ -604,6 +617,7 @@ final class Host {
                 if let state = objects[pipeline] as? MTLRenderPipelineState { render?.setRenderPipelineState(state) }
             case 31:
                 let id = c.u64(), offset = c.int(), stage = c.u32(), index = Int(c.u32())
+                current["\(stage == 0 ? "v" : "f")\(index)"] = (id, offset)
                 if buffer(id) != nil { bound.insert("\(stage == 0 ? "v" : "f")\(index)") } else { bound.remove("\(stage == 0 ? "v" : "f")\(index)") }
                 story.append("\(stage == 0 ? "v" : "f")\(index)=\(String(id, radix: 16))+\(offset)/\(buffer(id)?.length ?? -1)")
                 if stage == 0 { render?.setVertexBuffer(buffer(id), offset: offset, index: index) } else { render?.setFragmentBuffer(buffer(id), offset: offset, index: index) }
@@ -634,6 +648,7 @@ final class Host {
             case 35:
                 let offset = c.int(), stage = c.u32(), index = Int(c.u32())
                 story.append("\(stage == 0 ? "v" : "f")\(index)+=\(offset)")
+                if let was = current["\(stage == 0 ? "v" : "f")\(index)"] { current["\(stage == 0 ? "v" : "f")\(index)"] = (was.0, offset) }
                 if stage == 0 { render?.setVertexBufferOffset(offset, index: index) } else { render?.setFragmentBufferOffset(offset, index: index) }
             case 36: render?.setViewport(MTLViewport(originX: c.f64(), originY: c.f64(), width: c.f64(), height: c.f64(), znear: c.f64(), zfar: c.f64()))
             case 37: render?.setScissorRect(MTLScissorRect(x: c.int(), y: c.int(), width: c.int(), height: c.int()))
@@ -647,13 +662,13 @@ final class Host {
             case 45: render?.setDepthClipMode(cast(c.u32(), to: MTLDepthClipMode.self))
             case 46:
                 let primitive = cast(c.u32(), to: MTLPrimitiveType.self), start = Int(c.u32()), vertices = Int(c.u32()), instances = Int(c.u32()), base = Int(c.u32())
-                missing()
+                missing(); hex()
                 story.append("draw \(primitive.rawValue) \(start)+\(vertices) x\(instances) base \(base)")
                 render?.drawPrimitives(type: primitive, vertexStart: start, vertexCount: vertices, instanceCount: max(1, instances), baseInstance: base)
             case 47:
                 let primitive = cast(c.u32(), to: MTLPrimitiveType.self), indices = Int(c.u32()), type = cast(c.u32(), to: MTLIndexType.self), instances = Int(c.u32())
                 let indexBuffer = c.u64(), offset = c.int(), baseVertex = Int(c.i32()), baseInstance = Int(c.u32())
-                missing()
+                missing(); hex()
                 story.append("indexed \(primitive.rawValue) \(indices) type \(type.rawValue) x\(instances) in \(String(indexBuffer, radix: 16))+\(offset)/\(buffer(indexBuffer)?.length ?? -1) base \(baseVertex) \(baseInstance)")
                 if let b = buffer(indexBuffer) {
                     render?.drawIndexedPrimitives(type: primitive, indexCount: indices, indexType: type, indexBuffer: b, indexBufferOffset: offset,
