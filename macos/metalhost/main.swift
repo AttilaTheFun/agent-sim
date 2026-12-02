@@ -151,6 +151,7 @@ final class Host {
     var pipelineNow: UInt64 = 0
     var told: Set<String> = []
     var dumped = 0
+    var gpuOwned: Set<UInt64> = []             // linked textures a command buffer has written
     var current: [String: (UInt64, Int)] = [:]  // the render pass's buffers now ("f3" -> buffer, offset), for METALHOST_HEX
     var hexing = false
     var draws = 0, drawLimit = Int.max        // METALHOST_LIMIT=<n>: the METALHOST_HEX command buffer stops drawing after n draws
@@ -224,7 +225,7 @@ final class Host {
             reply(operation, sequence, w)
         case 3: // OBJ_DEL
             let id = r.u64()
-            objects[id] = nil; links[id] = nil
+            objects[id] = nil; links[id] = nil; gpuOwned.remove(id)
         case 4: // TEX_NEW
             let id = r.u64()
             let d = describe(&r)
@@ -241,7 +242,7 @@ final class Host {
             d.storageMode = .shared
             d.usage.insert([.shaderRead, .renderTarget])
             let made = device.makeTexture(descriptor: d)
-            if let made { objects[id] = made; links[id] = Link(buffer: backing, offset: offset, bytesPerRow: bytesPerRow) }
+            if let made { objects[id] = made; gpuOwned.remove(id); links[id] = Link(buffer: backing, offset: offset, bytesPerRow: bytesPerRow) }
             w.i32(made == nil ? -1 : 0); w.u32(0); w.u64(made?.gpuResourceID._impl ?? 0)
             reply(operation, sequence, w)
         case 22: // TEX_VIEW
@@ -458,14 +459,17 @@ final class Host {
         if writes || (hexing && replaying) { drawn.insert(id) } // (a replay's examined command buffer: what it reads is dumped too)
         guard let t = texture(id) else { return nil }
         if let link = links[id], let backing = buffer(link.buffer) {
-            if !uploaded.contains(id) {
+            // (what the GPU has drawn into is the GPU's from then on: the program's bytes for it are older. Given
+            // them again, an icon's distance field, drawn in one command buffer and sampled in a later one, was
+            // zeros when sampled, and its highlights and shadow were not drawn.)
+            if !uploaded.contains(id), !gpuOwned.contains(id) {
                 uploaded.insert(id)
                 let rows = t.height, needed = link.offset + link.bytesPerRow * rows
                 if link.bytesPerRow > 0, needed <= backing.length, t.textureType == .type2D, t.sampleCount == 1 {
                     t.replace(region: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0, withBytes: backing.contents() + link.offset, bytesPerRow: link.bytesPerRow)
                 }
             }
-            if writes { written.insert(id); touch(link.buffer) }
+            if writes { written.insert(id); gpuOwned.insert(id); touch(link.buffer) }
         }
         return t
     }
