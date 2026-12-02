@@ -151,6 +151,7 @@ final class Host {
     var pipelineNow: UInt64 = 0
     var told: Set<String> = []
     var dumped = 0
+    var roots: [UInt64: UInt64] = [:]          // a view -> the texture it is a view of
     var gpuOwned: Set<UInt64> = []             // linked textures a command buffer has written
     var current: [String: (UInt64, Int)] = [:]  // the render pass's buffers now ("f3" -> buffer, offset), for METALHOST_HEX
     var hexing = false
@@ -226,7 +227,7 @@ final class Host {
             reply(operation, sequence, w)
         case 3: // OBJ_DEL
             let id = r.u64()
-            objects[id] = nil; links[id] = nil; gpuOwned.remove(id)
+            objects[id] = nil; links[id] = nil; roots[id] = nil; gpuOwned.remove(id)
         case 4: // TEX_NEW
             let id = r.u64()
             let d = describe(&r)
@@ -255,7 +256,7 @@ final class Host {
             if let from = texture(parent) {
                 made = from.makeTextureView(pixelFormat: pixelFormat, textureType: type, levels: levelStart ..< levelStart + max(1, levelCount),
                                             slices: sliceStart ..< sliceStart + max(1, sliceCount), swizzle: hasSwizzle != 0 ? channels(swizzle) : from.swizzle)
-                if let link = links[parent] { links[id] = link }
+                roots[id] = roots[parent] ?? parent
             }
             if let made { objects[id] = made }
             w.i32(made == nil ? -1 : 0); w.u32(0); w.u64(made?.gpuResourceID._impl ?? 0)
@@ -459,7 +460,10 @@ final class Host {
     func use(_ id: UInt64, writes: Bool) -> MTLTexture? {
         if writes || (hexing && replaying) { drawn.insert(id) } // (a replay's examined command buffer: what it reads is dumped too)
         guard let t = texture(id) else { return nil }
-        if let link = links[id], let backing = buffer(link.buffer) {
+        // (a view's bytes are its texture's: taken for one of its own, a view of a mask the GPU had just drawn was
+        // given the program's zeros again, into the mask itself, and an icon's shadow was not drawn)
+        let id = roots[id] ?? id
+        if let link = links[id], let backing = buffer(link.buffer), let t = texture(id) {
             // (what the GPU has drawn into is the GPU's from then on: the program's bytes for it are older. Given
             // them again, an icon's distance field, drawn in one command buffer and sampled in a later one, was
             // zeros when sampled, and its highlights and shadow were not drawn.)
