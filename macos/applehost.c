@@ -615,6 +615,206 @@ static void client_memory_words(uint32_t connection, uint32_t reply_port, char* 
 	}
 }
 
+// NECP, the kernel's side of Network.framework's paths (necp_open, necp_client_action: BSD 501 and 502). A program
+// opens it, adds a client with what it wants to reach (parameters, as TLVs) and copies back how it would be reached
+// (a result, as TLVs: whether a path is satisfied, over which interface). Without it nothing that Network.framework
+// carries works, and that is every name lookup: mDNSResponder asks its DNS servers over it, opened it again and
+// again, and getaddrinfo never answered. Here there is one answer: a path over the interface Linux's default route
+// names (loopback for a loopback address), satisfied for IPv4, with no policies, agents or flows of the kernel's.
+// A TLV is a byte of type and four of length, then the value.
+static struct { int used; int fd; uint8_t id[16]; uint16_t length; uint8_t parameters[1024]; } necp_clients[64];
+static uint32_t necp_made;
+
+static long necp_open_here(void)
+{
+	// (a descriptor of its own, which a kqueue can watch and which never becomes readable: nothing here changes)
+	long fd = linux_syscall(0, 02000000 /* close on exec */, 0, 0, 0, 0, 19 /* eventfd2 */);
+	return fd < 0 ? -24 /* EMFILE */ : fd;
+}
+
+static int necp_interface(uint32_t* index, char name[16], uint32_t* address, uint32_t* netmask, uint32_t* broadcast, uint32_t* mtu, bool loopback)
+{
+	// the default route's interface, from /proc/net/route (its first line whose destination is 00000000)
+	char found[16] = "lo";
+	if (!loopback && !*index)
+	{
+		char text[2048];
+		long fd = linux_syscall(-100, (long) "/proc/net/route", 0, 0, 0, 0, 56 /* openat */);
+		long n = fd >= 0 ? linux_syscall(fd, (long) text, sizeof(text) - 1, 0, 0, 0, 63 /* read */) : -1;
+		if (fd >= 0)
+			linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
+		text[n > 0 ? n : 0] = 0;
+		for (char* line = strchr(text, '\n'); line && line[1]; line = strchr(line + 1, '\n'))
+		{
+			char* tab = strchr(line + 1, '\t');
+			if (tab && strncmp(tab + 1, "00000000\t", 9) == 0 && tab - (line + 1) < 16)
+			{
+				memcpy(found, line + 1, tab - (line + 1));
+				found[tab - (line + 1)] = 0;
+				break;
+			}
+		}
+	}
+	long s = linux_syscall(2 /* AF_INET */, 2 /* SOCK_DGRAM */, 0, 0, 0, 0, 198 /* socket */);
+	if (s < 0)
+		return -1;
+	struct { char name[16]; union { struct { uint16_t family, port; uint32_t address; } in; int number; char pad[24]; }; } r;
+	memset(&r, 0, sizeof(r));
+	if (*index)
+	{
+		r.number = (int) *index;
+		if (linux_syscall(s, 0x8910 /* SIOCGIFNAME */, (long) &r, 0, 0, 0, 29 /* ioctl */) < 0)
+		{
+			linux_syscall(s, 0, 0, 0, 0, 0, 57);
+			return -1;
+		}
+	}
+	else
+		memcpy(r.name, found, 16);
+	memcpy(name, r.name, 16);
+	if (linux_syscall(s, 0x8933 /* SIOCGIFINDEX */, (long) &r, 0, 0, 0, 29) == 0)
+		*index = (uint32_t) r.number;
+	*address = linux_syscall(s, 0x8915 /* SIOCGIFADDR */, (long) &r, 0, 0, 0, 29) == 0 ? r.in.address : 0;
+	*netmask = linux_syscall(s, 0x891b /* SIOCGIFNETMASK */, (long) &r, 0, 0, 0, 29) == 0 ? r.in.address : 0;
+	*broadcast = linux_syscall(s, 0x8919 /* SIOCGIFBRDADDR */, (long) &r, 0, 0, 0, 29) == 0 ? r.in.address : 0;
+	*mtu = linux_syscall(s, 0x8921 /* SIOCGIFMTU */, (long) &r, 0, 0, 0, 29) == 0 ? (uint32_t) r.number : 1500;
+	linux_syscall(s, 0, 0, 0, 0, 0, 57 /* close */);
+	return *index ? 0 : -1;
+}
+
+static size_t necp_tlv(uint8_t* to, size_t at, size_t room, uint8_t type, const void* value, uint32_t length)
+{
+	if (at + 5 + length > room)
+		return at;
+	to[at] = type;
+	memcpy(to + at + 1, &length, 4);
+	memcpy(to + at + 5, value, length);
+	return at + 5 + length;
+}
+
+static long necp_client_action_here(int fd, uint32_t action, uint8_t* id, size_t id_length, uint8_t* buffer, size_t size)
+{
+	if (verbose)
+		LOG("applehost[%d]: necp_client_action %u on %d (id of %zu bytes, buffer of %zu)\n", trace_pid, action, fd, id_length, size);
+	int slot = -1;
+	if (id && id_length == 16 && action != 1)
+		for (int i = 0; i < 64; i++)
+			if (necp_clients[i].used && memcmp(necp_clients[i].id, id, 16) == 0)
+				slot = i;
+	switch (action)
+	{
+	case 1: // add: the parameters in, the client's ID out
+	{
+		if (!id || id_length != 16 || size > sizeof(necp_clients[0].parameters))
+			return -22; // EINVAL
+		for (int i = 0; i < 64 && slot < 0; i++)
+			if (!__sync_lock_test_and_set(&necp_clients[i].used, 1))
+				slot = i;
+		if (slot < 0)
+			return -12; // ENOMEM
+		uint32_t n = __sync_add_and_fetch(&necp_made, 1);
+		memset(necp_clients[slot].id, 0, 16);
+		memcpy(necp_clients[slot].id, "AGSM", 4);
+		necp_clients[slot].id[6] = 0x40, necp_clients[slot].id[8] = 0x80; // (a UUID of version 4, as far as its bits say)
+		uint32_t pid = (uint32_t) linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */);
+		memcpy(necp_clients[slot].id + 9, &pid, 3);
+		memcpy(necp_clients[slot].id + 12, &n, 4);
+		necp_clients[slot].fd = fd;
+		necp_clients[slot].length = (uint16_t) size;
+		if (buffer && size)
+			memcpy(necp_clients[slot].parameters, buffer, size);
+		memcpy(id, necp_clients[slot].id, 16);
+		return 0;
+	}
+	case 2: // remove
+		if (slot < 0)
+			return -2; // ENOENT
+		necp_clients[slot].used = 0;
+		return 0;
+	case 3: // copy the parameters
+		if (slot < 0)
+			return -2;
+		if (size < necp_clients[slot].length)
+			return -22;
+		memcpy(buffer, necp_clients[slot].parameters, necp_clients[slot].length);
+		return necp_clients[slot].length;
+	case 4: // copy the result
+	{
+		if (slot < 0 || !buffer)
+			return -2;
+		// where to: the remote address among the parameters, if there is one (type 13, a prefix's byte then a sockaddr)
+		bool loopback = false, six = false;
+		const uint8_t* p = necp_clients[slot].parameters;
+		for (size_t at = 0; at + 5 <= necp_clients[slot].length;)
+		{
+			uint32_t length;
+			memcpy(&length, p + at + 1, 4);
+			if (at + 5 + length > necp_clients[slot].length)
+				break;
+			if (p[at] == 13 && length >= 1 + 8)
+			{
+				const uint8_t* sa = p + at + 5 + 1;
+				if (sa[1] == 2 /* AF_INET */ && sa[4] == 127)
+					loopback = true;
+				if (sa[1] == 30 /* AF_INET6 */ && length >= 1 + 24)
+				{
+					static const uint8_t one[16] = { [15] = 1 };
+					six = true;
+					loopback = memcmp(sa + 8, one, 16) == 0;
+				}
+			}
+			at += 5 + length;
+		}
+		uint32_t index = 0, address, netmask, broadcast, mtu;
+		char name[16];
+		bool there = necp_interface(&index, name, &address, &netmask, &broadcast, &mtu, loopback) == 0;
+		bool satisfied = there && (loopback || !six); // (no IPv6 route out of a container here)
+		size_t at = 0;
+		at = necp_tlv(buffer, at, size, 1 /* the client's ID */, necp_clients[slot].id, 16);
+		uint32_t policy = 1; // pass
+		at = necp_tlv(buffer, at, size, 2 /* the policy's result */, &policy, 4);
+		uint32_t flags = (satisfied ? 0x20 : 0) | 0x04 /* has IPv4 */ | (loopback ? 0x01 | 0x08 : 0);
+		at = necp_tlv(buffer, at, size, 7 /* flags */, &flags, 4);
+		if (satisfied)
+		{
+			at = necp_tlv(buffer, at, size, 5 /* the interface's index */, &index, 4);
+			at = necp_tlv(buffer, at, size, 10 /* the effective MTU */, &mtu, 4);
+		}
+		return (long) at;
+	}
+	case 9: // copy an interface, by its index
+	{
+		uint32_t index = 0, address, netmask, broadcast, mtu;
+		char name[16];
+		if (!id || id_length != 4 || !buffer || size < 100)
+			return -22;
+		memcpy(&index, id, 4);
+		if (!index || necp_interface(&index, name, &address, &netmask, &broadcast, &mtu, false) != 0)
+			return -6; // ENXIO
+		memset(buffer, 0, size);
+		// struct necp_interface_details: the name (24 bytes), then index, generation, functional type, delegate,
+		// flags and MTU, two signatures (21 bytes each), and at 92 the IPv4 netmask and broadcast address
+		bool loop = strcmp(name, "lo") == 0;
+		memcpy(buffer, name, 16);
+		uint32_t words[6] = { index, 1, loop ? 1 /* loopback */ : 2 /* wired */, 0,
+			0x0080 /* has a netmask */ | (loop ? 0 : 0x0100 | 0x0200 | 0x0400 /* broadcast, multicast, DNS */) | 0x1000 /* IPv4 routable */, mtu };
+		memcpy(buffer + 24, words, sizeof(words));
+		memcpy(buffer + 92, &netmask, 4);
+		memcpy(buffer + 96, &broadcast, 4);
+		return 0;
+	}
+	case 16: // copy a client's result that has changed: none has
+	case 15:
+		return -2; // ENOENT
+	case 13: // map the sysctls the kernel shares: none
+	case 10: // statistics, the route cache: taken, kept nowhere
+	case 14:
+		return action == 13 ? -45 /* ENOTSUP */ : 0;
+	default:
+		return -2;
+	}
+}
+
 // Buffers of the GPU's that are the program's own memory (Metal's newBufferWithBytesNoCopy; the plugin asks for a
 // resource of kind 1 with the memory's address at +0x38 and its length at +0x48). A kernel pins the pages; iokitd
 // has memory of its own for every resource, which the host draws from. So what the program's pages hold is copied
@@ -2466,6 +2666,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		break;
 	case SYS_crossarch_trap:
 		ret = -78; // ENOSYS: not a translated process
+		break;
+	case 501: // necp_open
+		ret = necp_open_here();
+		break;
+	case 502: // necp_client_action
+		ret = necp_client_action_here((int) args[0], (uint32_t) args[1], (uint8_t*) args[2], (size_t) args[3], (uint8_t*) args[4], (size_t) args[5]);
 		break;
 	case SYS_proc_info:
 		if (args[0] == PROC_INFO_CALL_SET_DYLD_IMAGES)
