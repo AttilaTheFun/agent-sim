@@ -161,6 +161,9 @@ final class Host {
             guard let b = buffer(id), offset < b.length else { continue }
             let n = min(160, b.length - offset)
             let bytes = UnsafeBufferPointer(start: (b.contents() + offset).assumingMemoryBound(to: UInt8.self), count: n)
+            let far = min(8224, b.length - offset)
+            let all = UnsafeBufferPointer(start: (b.contents() + offset).assumingMemoryBound(to: UInt8.self), count: far)
+            story.append("   \(slot)@\(offset): \(all.reduce(0) { $0 + ($1 != 0 ? 1 : 0) }) of the next \(far) bytes are not zero; the first of them at \(all.firstIndex { $0 != 0 } ?? -1)")
             story.append("   \(slot)@\(offset): " + stride(from: 0, to: n, by: 4).map { i in bytes[i ..< min(i + 4, n)].map { String(format: "%02x", $0) }.joined() }.joined(separator: " "))
         }
     }
