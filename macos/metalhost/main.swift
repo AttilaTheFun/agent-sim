@@ -459,6 +459,8 @@ final class Host {
         let resolve = r.u64()
         let resolveLevel = Int(r.u32()), resolveSlice = Int(r.u32())
         guard id != 0, let t = use(id, writes: true) else { return clear }
+        if t.label == nil { t.label = String(id, radix: 16) }
+        if resolve != 0, let into = texture(resolve), into.label == nil { into.label = String(resolve, radix: 16) }
         a.texture = t; a.level = level; a.slice = slice; a.depthPlane = plane
         a.loadAction = cast(load, to: MTLLoadAction.self); a.storeAction = cast(store, to: MTLStoreAction.self)
         if resolve != 0, let into = use(resolve, writes: true) { a.resolveTexture = into; a.resolveLevel = resolveLevel; a.resolveSlice = resolveSlice }
@@ -543,7 +545,8 @@ final class Host {
                 if samples != 0 { pass.defaultRasterSampleCount = samples }
                 render = commands.makeRenderCommandEncoder(descriptor: pass)
                 bound = []
-                story.append("pass \(pass.colorAttachments[0].texture.map { "\($0.width)x\($0.height) format \($0.pixelFormat.rawValue)" } ?? "no color")")
+                story.append("pass " + (0 ..< 8).compactMap { i in pass.colorAttachments[i].texture.map { "c\(i)=\($0.label ?? "") \($0.width)x\($0.height) format \($0.pixelFormat.rawValue) s\($0.sampleCount) load \(pass.colorAttachments[i].loadAction.rawValue) store \(pass.colorAttachments[i].storeAction.rawValue)\(pass.colorAttachments[i].resolveTexture.map { " resolve " + ($0.label ?? "") } ?? "")" } }.joined(separator: ", ")
+                             + (pass.depthAttachment.texture != nil ? " depth" : "") + (pass.stencilAttachment.texture != nil ? " stencil" : ""))
             case 10: // CS_BEGIN
                 end()
                 compute = commands.makeComputeCommandEncoder(dispatchType: c.u32() == 1 ? .concurrent : .serial)
@@ -561,7 +564,9 @@ final class Host {
                 bytes.withUnsafeBytes { if let base = $0.baseAddress { compute?.setBytes(base, length: length, index: index) } }
             case 14:
                 let id = c.u64(), index = Int(c.u32())
-                compute?.setTexture(id == 0 ? nil : use(id, writes: true), index: index)
+                let t = id == 0 ? nil : use(id, writes: true)
+                story.append("t\(index)=\(String(id, radix: 16)) \(t.map { "\($0.width)x\($0.height) f\($0.pixelFormat.rawValue)" } ?? "none")")
+                compute?.setTexture(t, index: index)
             case 15:
                 let id = c.u64(), index = Int(c.u32()), hasClamps = c.u32() != 0, low = c.f32(), high = c.f32()
                 let sampler = objects[id] as? MTLSamplerState
@@ -606,13 +611,14 @@ final class Host {
                 bytes.withUnsafeBytes {
                     guard let base = $0.baseAddress else { return }
                     bound.insert("\(stage == 0 ? "v" : "f")\(index)")
+                    story.append("\(stage == 0 ? "v" : "f")\(index)=bytes \(length)")
                     if stage == 0 { render?.setVertexBytes(base, length: length, index: index) } else { render?.setFragmentBytes(base, length: length, index: index) }
                 }
             case 33:
                 let id = c.u64(), stage = c.u32(), index = Int(c.u32())
                 let t = id == 0 ? nil : use(id, writes: false)
                 if t != nil { bound.insert("\(stage == 0 ? "vt" : "ft")\(index)") } else { bound.remove("\(stage == 0 ? "vt" : "ft")\(index)") }
-                story.append("\(stage == 0 ? "vt" : "ft")\(index)=\(String(id, radix: 16)) \(t.map { "\($0.width)x\($0.height) f\($0.pixelFormat.rawValue) u\($0.usage.rawValue) s\($0.sampleCount)" } ?? "none")")
+                story.append("\(stage == 0 ? "vt" : "ft")\(index)=\(String(id, radix: 16)) \(t.map { "\($0.width)x\($0.height) f\($0.pixelFormat.rawValue) m\($0.mipmapLevelCount) s\($0.sampleCount)" } ?? "none")")
                 if stage == 0 { render?.setVertexTexture(t, index: index) } else { render?.setFragmentTexture(t, index: index) }
             case 34:
                 let id = c.u64(), stage = c.u32(), index = Int(c.u32()), hasClamps = c.u32() != 0, low = c.f32(), high = c.f32()
@@ -686,6 +692,7 @@ final class Host {
             }
         }
         before = [:]
+        if ProcessInfo.processInfo.environment["METALHOST_STORIES"] != nil { complain("story \(String(id, radix: 16)) status \(commands.status.rawValue): \(story.joined(separator: "; "))") }
         if let error = commands.error {
             complain("command buffer \(String(id, radix: 16)): \(error.localizedDescription): \(story.joined(separator: "; "))")
             // (a queue whose command buffer hung the GPU has its later ones ignored: a new one in its place)
