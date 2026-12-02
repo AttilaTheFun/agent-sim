@@ -1625,7 +1625,7 @@ private:
 	}
 
 	// A depth and stencil state: the depth comparison in the low 3 bits and whether depth is written in the next,
-	// then for the front and the back the stencil's packed operations and its two masks
+	// then for the front and the back the stencil's packed operations and its two masks (7 words: 0x2c bytes asked)
 	void hostDepthStencil(uint32_t reference, const uint32_t* packed)
 	{
 		MetalHost* to = host();
@@ -1634,12 +1634,31 @@ private:
 		vkmtl::DepthStencil state = {};
 		state.depthCompare = packed[0] & 7;
 		state.depthWrite = (packed[0] >> 3) & 1;
+		// The stencil's two faces, front then back, each on when its bit of the first word is (4, 5): the comparison
+		// in the low 3 bits of its word, then 3 bits for each of what to do when the stencil test fails, when the
+		// depth test fails and when both pass (Metal's numbers: 0 keep, 1 zero, 2 replace, ...), and after the word
+		// the read mask and the write mask. Seen from SwiftUI's renderer, which fills a path by marking the stencil
+		// and then covering it: 0x407 (always; replace), 0x402 with masks 1 and 2, 0x205 (not equal; zero), 0x207.
+		// Left out, every cover drew its whole geometry, and a shape's edges were a few levels off a Mac's.
+		for (int face = 0; face < 2; face++)
+		{
+			const uint32_t* f = packed + 1 + 3 * face;
+			vkmtl::Stencil& to = face == 0 ? state.front : state.back;
+			to.enabled = (packed[0] >> (4 + face)) & 1;
+			to.compare = f[0] & 7;
+			to.stencilFail = (f[0] >> 3) & 7;
+			to.depthFail = (f[0] >> 6) & 7;
+			to.depthStencilPass = (f[0] >> 9) & 7;
+			to.readMask = f[1];
+			to.writeMask = f[2];
+		}
 		vkmtl::Writer made;
 		made.u64(m_hostBase | kHostDepthStencil | reference).put(&state, sizeof(state));
 		std::vector<uint8_t> answer;
 		bool taken = to->call(vkmtl::kDepthStencilNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
 		if (getenv("IOKITD_TRACE"))
-			fprintf(stderr, "iokitd: GPU depth and stencil state %u (0x%x) at the host: %s\n", reference, packed[0], taken ? "made" : "refused");
+			fprintf(stderr, "iokitd: GPU depth and stencil state %u (0x%x; front 0x%x, masks 0x%x 0x%x; back 0x%x, masks 0x%x 0x%x) at the host: %s\n", reference,
+				packed[0], packed[1], packed[2], packed[3], packed[4], packed[5], packed[6], taken ? "made" : "refused");
 	}
 
 	// A texture that is an IOSurface: the surface's memory is a buffer of the host's, the texture one over it
