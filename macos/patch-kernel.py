@@ -431,3 +431,24 @@ if "static bool proc_is_zombie(const char* name);" not in s:
     assert old in s
     s = s.replace(old, "static bool proc_is_zombie(const char* name);\n" + old, 1)
     open(p, "w").write(s)
+
+# lseek's SEEK_HOLE and SEEK_DATA are 3 and 4 on Darwin and 4 and 3 on Linux, and went to Linux as they came. Apple's
+# cp looks for a file's data with them (copyfile, to keep holes): asked for the next data it was told where the next
+# hole is, the end of the file, took the whole file for a hole and made a copy of the right length with nothing in
+# it. rules_applecross stages LLVM with `cp -a`: clang++ "cannot execute binary file".
+p = src + "/xnu_syscall/bsd/impl/unistd/lseek.c"
+s = open(p).read()
+if "Darwin's SEEK_HOLE" not in s:
+    old = "	long long ret;\n\n#ifdef __NR__llseek\n"
+    assert old in s
+    s = s.replace(old, """	long long ret;
+
+	// Darwin's SEEK_HOLE is 3 and its SEEK_DATA 4; Linux has them the other way round
+	if (whence == 3)
+		whence = 4;
+	else if (whence == 4)
+		whence = 3;
+
+#ifdef __NR__llseek
+""", 1)
+    open(p, "w").write(s)
