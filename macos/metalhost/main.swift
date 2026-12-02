@@ -327,6 +327,7 @@ final class Host {
             d.rAddressMode = cast(r.u32(), to: MTLSamplerAddressMode.self)
             d.borderColor = cast(r.u32(), to: MTLSamplerBorderColor.self)
             d.normalizedCoordinates = r.u32() != 0
+            if !d.normalizedCoordinates { d.mipFilter = .notMipmapped } // (Metal's own rule for coordinates in pixels)
             d.lodMinClamp = r.f32(); d.lodMaxClamp = r.f32()
             d.lodAverage = r.u32() != 0
             d.maxAnisotropy = max(1, Int(r.u32()))
@@ -574,6 +575,7 @@ final class Host {
                 if let state = objects[pipeline] as? MTLRenderPipelineState { render?.setRenderPipelineState(state) }
             case 31:
                 let id = c.u64(), offset = c.int(), stage = c.u32(), index = Int(c.u32())
+                story.append("\(stage == 0 ? "v" : "f")\(index)=\(String(id, radix: 16))+\(offset)/\(buffer(id)?.length ?? -1)")
                 if stage == 0 { render?.setVertexBuffer(buffer(id), offset: offset, index: index) } else { render?.setFragmentBuffer(buffer(id), offset: offset, index: index) }
             case 32:
                 let stage = c.u32(), index = Int(c.u32()), length = Int(c.u32())
@@ -586,6 +588,7 @@ final class Host {
             case 33:
                 let id = c.u64(), stage = c.u32(), index = Int(c.u32())
                 let t = id == 0 ? nil : use(id, writes: false)
+                story.append("\(stage == 0 ? "vt" : "ft")\(index)=\(String(id, radix: 16)) \(t.map { "\($0.width)x\($0.height) f\($0.pixelFormat.rawValue) u\($0.usage.rawValue) s\($0.sampleCount)" } ?? "none")")
                 if stage == 0 { render?.setVertexTexture(t, index: index) } else { render?.setFragmentTexture(t, index: index) }
             case 34:
                 let id = c.u64(), stage = c.u32(), index = Int(c.u32()), hasClamps = c.u32() != 0, low = c.f32(), high = c.f32()
@@ -596,6 +599,7 @@ final class Host {
                 } else if stage == 0 { render?.setVertexSamplerState(sampler, index: index) } else { render?.setFragmentSamplerState(sampler, index: index) }
             case 35:
                 let offset = c.int(), stage = c.u32(), index = Int(c.u32())
+                story.append("\(stage == 0 ? "v" : "f")\(index)+=\(offset)")
                 if stage == 0 { render?.setVertexBufferOffset(offset, index: index) } else { render?.setFragmentBufferOffset(offset, index: index) }
             case 36: render?.setViewport(MTLViewport(originX: c.f64(), originY: c.f64(), width: c.f64(), height: c.f64(), znear: c.f64(), zfar: c.f64()))
             case 37: render?.setScissorRect(MTLScissorRect(x: c.int(), y: c.int(), width: c.int(), height: c.int()))
@@ -609,10 +613,12 @@ final class Host {
             case 45: render?.setDepthClipMode(cast(c.u32(), to: MTLDepthClipMode.self))
             case 46:
                 let primitive = cast(c.u32(), to: MTLPrimitiveType.self), start = Int(c.u32()), vertices = Int(c.u32()), instances = Int(c.u32()), base = Int(c.u32())
+                story.append("draw \(primitive.rawValue) \(start)+\(vertices) x\(instances) base \(base)")
                 render?.drawPrimitives(type: primitive, vertexStart: start, vertexCount: vertices, instanceCount: max(1, instances), baseInstance: base)
             case 47:
                 let primitive = cast(c.u32(), to: MTLPrimitiveType.self), indices = Int(c.u32()), type = cast(c.u32(), to: MTLIndexType.self), instances = Int(c.u32())
                 let indexBuffer = c.u64(), offset = c.int(), baseVertex = Int(c.i32()), baseInstance = Int(c.u32())
+                story.append("indexed \(primitive.rawValue) \(indices) type \(type.rawValue) x\(instances) in \(String(indexBuffer, radix: 16))+\(offset)/\(buffer(indexBuffer)?.length ?? -1) base \(baseVertex) \(baseInstance)")
                 if let b = buffer(indexBuffer) {
                     render?.drawIndexedPrimitives(type: primitive, indexCount: indices, indexType: type, indexBuffer: b, indexBufferOffset: offset,
                                                   instanceCount: max(1, instances), baseVertex: baseVertex, baseInstance: baseInstance)
