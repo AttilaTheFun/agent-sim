@@ -162,6 +162,12 @@ final class Host {
         let swizzle = r.u32()
         _ = r.u32()
         d.resourceOptions = MTLResourceOptions(rawValue: UInt(options))
+        // (What a program may do with a texture is the GPU family's to say in bits Metal's public ones do not all
+        // cover: a compute kernel writes textures made without "shader write", and the Mac's GPU then stops the
+        // command buffer as a hang. Every texture that can take the use gets it.)
+        let raw = d.pixelFormat.rawValue
+        let depthOrStencil = (raw >= 250 && raw <= 262)
+        if d.sampleCount == 1 && !depthOrStencil { d.usage.insert([.shaderRead, .shaderWrite]) }
         if swizzle != 0 { d.swizzle = channels(swizzle) }
         return d
     }
@@ -329,7 +335,7 @@ final class Host {
             d.supportArgumentBuffers = r.u32() != 0
             let made = device.makeSamplerState(descriptor: d)
             if let made { objects[id] = made }
-            w.i32(made == nil ? -1 : 0); w.u32(0); w.u64(made?.gpuResourceID._impl ?? 0)
+            w.i32(made == nil ? -1 : 0); w.u32(0); w.u64(d.supportArgumentBuffers ? (made?.gpuResourceID._impl ?? 0) : 0)
             reply(operation, sequence, w)
         case 19: // RPS_NEW
             let id = r.u64()
@@ -549,7 +555,7 @@ final class Host {
                 let grid = MTLSize(width: c.int(), height: c.int(), depth: c.int()), group = MTLSize(width: c.int(), height: c.int(), depth: c.int())
                 story.append("dispatch \(threadgroups ? "groups" : "threads") \(grid.width)x\(grid.height)x\(grid.depth) of \(group.width)x\(group.height)x\(group.depth)")
                 if threadgroups { compute?.dispatchThreadgroups(grid, threadsPerThreadgroup: group) } else { compute?.dispatchThreads(grid, threadsPerThreadgroup: group) }
-            case 18: compute?.memoryBarrier(scope: MTLBarrierScope(rawValue: UInt(c.u64())))
+            case 18: compute?.memoryBarrier(scope: MTLBarrierScope(rawValue: UInt(c.u64() & 3))) // (buffers and textures: all a compute pass has)
             case 19, 49: break // (a resource is used: nothing to tell Metal beyond its being bound)
             case 20, 48: end()
             case 21:
