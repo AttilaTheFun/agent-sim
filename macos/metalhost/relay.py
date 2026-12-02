@@ -145,11 +145,30 @@ def main():
     hosts.bind(("0.0.0.0", port))
     hosts.listen(4)
     print(f"relay: programs at {path}, a host at port {port}", flush=True)
+    # (the newest host that dialed in is the one a program gets: a host that has since gone leaves its connection
+    # behind in the queue, and a program paired with that one lost its GPU at the first message)
+    latest = {"host": None}
+    waiting = threading.Lock()
+
+    def take_hosts():
+        while True:
+            host, where = hosts.accept()
+            host.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            print(f"relay: a host from {where[0]}", flush=True)
+            with waiting:
+                if latest["host"] is not None:
+                    latest["host"].close()
+                latest["host"] = host
+
+    threading.Thread(target=take_hosts, daemon=True).start()
     while True:
-        host, where = hosts.accept()
-        host.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        print(f"relay: a host from {where[0]}", flush=True)
         program, _ = programs.accept()
+        with waiting:
+            host, latest["host"] = latest["host"], None
+        if host is None:
+            print("relay: a program, and no host: closed", flush=True)
+            program.close()
+            continue
         print("relay: a program", flush=True)
         pair = Pair(program, host)
         threads = [threading.Thread(target=pair.from_program, daemon=True), threading.Thread(target=pair.from_host, daemon=True)]
