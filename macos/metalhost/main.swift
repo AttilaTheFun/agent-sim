@@ -151,6 +151,7 @@ final class Host {
     var pipelineNow: UInt64 = 0
     var told: Set<String> = []
     var dumped = 0
+    let dumpReads = ProcessInfo.processInfo.environment["METALHOST_DUMP_READS"] != nil // (with METALHOST_DUMP: also what is only read)
     var roots: [UInt64: UInt64] = [:]          // a view -> the texture it is a view of
     var gpuOwned: Set<UInt64> = []             // linked textures a command buffer has written
     var current: [String: (UInt64, Int)] = [:]  // the render pass's buffers now ("f3" -> buffer, offset), for METALHOST_HEX
@@ -458,7 +459,7 @@ final class Host {
 
     // A texture is used by the command buffer being built: one over a buffer's bytes is given them first
     func use(_ id: UInt64, writes: Bool) -> MTLTexture? {
-        if writes || (hexing && replaying) { drawn.insert(id) } // (a replay's examined command buffer: what it reads is dumped too)
+        if writes || (hexing && replaying) || dumpReads { drawn.insert(id) } // (a replay's examined command buffer: what it reads is dumped too)
         guard let t = texture(id) else { return nil }
         // (a view's bytes are its texture's: taken for one of its own, a view of a mask the GPU had just drawn was
         // given the program's zeros again, into the mask itself, and an icon's shadow was not drawn)
