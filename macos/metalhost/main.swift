@@ -138,6 +138,8 @@ final class Host {
     var before: [UInt64: Data] = [:]           // buffers a command buffer may write, as they were
     var uploaded: Set<UInt64> = []             // linked textures given their bytes for this command buffer
     var written: Set<UInt64> = []              // linked textures it draws or copies into
+    var names: [UInt64: String] = [:]          // functions and pipelines, for what is said of a command buffer that fails
+    var story: [String] = []                   // the command buffer being built, in short
 
     init(device: MTLDevice, wire: Wire) { self.device = device; self.wire = wire }
 
@@ -291,6 +293,7 @@ final class Host {
                 let function = constants > 0 ? try from.makeFunction(name: name, constantValues: values) : from.makeFunction(name: name)
                 guard let function else { throw NSError(domain: "metalhost", code: 2, userInfo: [NSLocalizedDescriptionKey: "no function \(name)"]) }
                 objects[id] = function
+                names[id] = name
                 w.i32(0); w.u32(UInt32(function.functionType.rawValue)); w.text("")
             } catch { w.i32(-1); w.u32(0); w.text("\(error)") }
             reply(operation, sequence, w)
@@ -305,6 +308,7 @@ final class Host {
                 d.threadGroupSizeIsMultipleOfThreadExecutionWidth = multiple
                 let state = try device.makeComputePipelineState(descriptor: d, options: [], reflection: nil)
                 objects[id] = state
+                names[id] = names[function] ?? "?"
                 w.i32(0); w.u32(UInt32(state.threadExecutionWidth)); w.u32(UInt32(state.maxTotalThreadsPerThreadgroup)); w.u32(UInt32(state.staticThreadgroupMemoryLength)); w.text("")
             } catch { w.i32(-1); w.u32(0); w.u32(0); w.u32(0); w.text("\(error)") }
             reply(operation, sequence, w)
@@ -367,6 +371,7 @@ final class Host {
             if hasVertexDescriptor { d.vertexDescriptor = vertexDescriptor }
             do {
                 objects[id] = try device.makeRenderPipelineState(descriptor: d)
+                names[id] = (names[vertex] ?? "?") + "+" + (names[fragment] ?? "-")
                 w.i32(0); w.u32(0); w.text("")
             } catch { w.i32(-1); w.u32(0); w.text("\(error)") }
             reply(operation, sequence, w)
@@ -443,6 +448,7 @@ final class Host {
             return
         }
         before = [:]; uploaded = []; written = []
+        story = []
         var blit: MTLBlitCommandEncoder?
         var render: MTLRenderCommandEncoder?
         var compute: MTLComputeCommandEncoder?
@@ -510,10 +516,14 @@ final class Host {
                 if layers != 0 { pass.renderTargetArrayLength = layers }
                 if samples != 0 { pass.defaultRasterSampleCount = samples }
                 render = commands.makeRenderCommandEncoder(descriptor: pass)
+                story.append("pass \(pass.colorAttachments[0].texture.map { "\($0.width)x\($0.height) format \($0.pixelFormat.rawValue)" } ?? "no color")")
             case 10: // CS_BEGIN
                 end()
                 compute = commands.makeComputeCommandEncoder(dispatchType: c.u32() == 1 ? .concurrent : .serial)
-            case 11: if let state = objects[c.u64()] as? MTLComputePipelineState { compute?.setComputePipelineState(state) }
+            case 11:
+                let pipeline = c.u64()
+                story.append("compute " + (names[pipeline] ?? "?"))
+                if let state = objects[pipeline] as? MTLComputePipelineState { compute?.setComputePipelineState(state) }
             case 12:
                 let id = c.u64(), offset = c.int(), index = Int(c.u32())
                 if id != 0 { touch(id) }
@@ -537,6 +547,7 @@ final class Host {
                 let threadgroups = c.u32() == 1
                 _ = c.u32()
                 let grid = MTLSize(width: c.int(), height: c.int(), depth: c.int()), group = MTLSize(width: c.int(), height: c.int(), depth: c.int())
+                story.append("dispatch \(threadgroups ? "groups" : "threads") \(grid.width)x\(grid.height)x\(grid.depth) of \(group.width)x\(group.height)x\(group.depth)")
                 if threadgroups { compute?.dispatchThreadgroups(grid, threadsPerThreadgroup: group) } else { compute?.dispatchThreads(grid, threadsPerThreadgroup: group) }
             case 18: compute?.memoryBarrier(scope: MTLBarrierScope(rawValue: UInt(c.u64())))
             case 19, 49: break // (a resource is used: nothing to tell Metal beyond its being bound)
@@ -551,7 +562,10 @@ final class Host {
             case 23:
                 let width = Int(c.u32()), height = Int(c.u32())
                 compute?.setImageblockWidth(width, height: height)
-            case 30: if let state = objects[c.u64()] as? MTLRenderPipelineState { render?.setRenderPipelineState(state) }
+            case 30:
+                let pipeline = c.u64()
+                story.append("render " + (names[pipeline] ?? "?"))
+                if let state = objects[pipeline] as? MTLRenderPipelineState { render?.setRenderPipelineState(state) }
             case 31:
                 let id = c.u64(), offset = c.int(), stage = c.u32(), index = Int(c.u32())
                 if stage == 0 { render?.setVertexBuffer(buffer(id), offset: offset, index: index) } else { render?.setFragmentBuffer(buffer(id), offset: offset, index: index) }
@@ -633,7 +647,11 @@ final class Host {
             }
         }
         before = [:]
-        if let error = commands.error { complain("command buffer \(String(id, radix: 16)): \(error.localizedDescription)") }
+        if let error = commands.error {
+            complain("command buffer \(String(id, radix: 16)): \(error.localizedDescription): \(story.joined(separator: "; "))")
+            // (a queue whose command buffer hung the GPU has its later ones ignored: a new one in its place)
+            objects[queueID] = device.makeCommandQueue()
+        }
         done(id, status: UInt32(commands.status.rawValue), error: UInt32((commands.error as NSError?)?.code ?? 0), start: commands.gpuStartTime, end: commands.gpuEndTime)
     }
 
