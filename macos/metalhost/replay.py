@@ -4,9 +4,12 @@
 # protocol itself (TEX_GETBYTES), so that two hosts' drawings of the same commands can be compared byte by byte:
 # Metal on a Mac against mtlvk on lavapipe, pass by pass.
 #
-#   replay.py play <record> --unix <socket> | --listen <port>  [--only <program>] [--dump <dir>] [--all]
+#   replay.py play <record> --unix <socket> | --listen <port>  [--only <program>] [--patch <file>] [--dump <dir>] [--all]
 #       --unix: a host that listens at a path (mtlvk <path>); --listen: wait for one that dials (metalhost --connect)
 #       --only: of the record's programs (a command buffer's ID >> 40), only that one's command buffers
+#       --patch: a file of lines `<command buffer, hex> <buffer id, hex> <offset in the buffer> <bytes, hex>`: those
+#               bytes are put into the buffer just before that command buffer is committed (what a shader or a
+#               rasteriser makes of inputs of one's choosing, the same for every host)
 #       --dump: after each command buffer, its passes' first color attachments (--all: every color attachment and
 #               every texture bound to a compute pass) as <ordinal>-<command buffer>-<texture>-<W>x<H>-f<format>.raw
 #   replay.py compare <dir of one host> <dir of another>
@@ -85,6 +88,12 @@ def play(arguments):
     host = Host(sock)
     shared = "--unix" in options  # (a host on this machine takes buffers as memory)
     memory = {}
+    patches = {}
+    if "--patch" in options:
+        for line in open(options["--patch"]):
+            words = line.split("#")[0].split()
+            if len(words) >= 4:
+                patches.setdefault(int(words[0], 16), []).append((int(words[1], 16), int(words[2]), bytes.fromhex("".join(words[3:]))))
     textures = {}  # texture -> (width, height, format, samples, type)
     ordinal = failed = played = 0
     for operation, sequence, payload in messages(record):
@@ -104,6 +113,12 @@ def play(arguments):
             ordinal += 1
             if only is not None and command_buffer >> 40 != only:
                 continue
+            for buffer, offset, data in patches.get(command_buffer, []):
+                # (the same bytes for any host: into the memory a host on this machine shares, or as a BUF_WRITE)
+                if shared and buffer in memory and offset + len(data) <= len(memory[buffer]):
+                    memory[buffer][offset : offset + len(data)] = data
+                else:
+                    host.send(12, 0, struct.pack("<QQQ", buffer, offset, len(data)) + data)
             host.send(operation, sequence, payload)
             done = host.wait(lambda o, s, p: o == 100 and len(p) >= 12 and struct.unpack_from("<Q", p)[0] == command_buffer)
             status = struct.unpack_from("<I", done, 8)[0]
