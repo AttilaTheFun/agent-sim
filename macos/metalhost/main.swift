@@ -152,6 +152,8 @@ final class Host {
     var told: Set<String> = []
     var dumped = 0
     let dumpReads = ProcessInfo.processInfo.environment["METALHOST_DUMP_READS"] != nil // (with METALHOST_DUMP: also what is only read)
+    var shaderWrites: [UInt64: Set<String>] = [:] // a pipeline -> the texture slots its shaders write ("ft3", "t1")
+    var boundTextures: [String: UInt64] = [:]  // the encoder's textures now, by slot
     var roots: [UInt64: UInt64] = [:]          // a view -> the texture it is a view of
     var gpuOwned: Set<UInt64> = []             // linked textures a command buffer has written
     var current: [String: (UInt64, Int)] = [:]  // the render pass's buffers now ("f3" -> buffer, offset), for METALHOST_HEX
@@ -346,8 +348,10 @@ final class Host {
                 d.computeFunction = f
                 if most != 0 { d.maxTotalThreadsPerThreadgroup = most }
                 d.threadGroupSizeIsMultipleOfThreadExecutionWidth = multiple
-                let state = try device.makeComputePipelineState(descriptor: d, options: [], reflection: nil)
+                var reflection: MTLComputePipelineReflection?
+                let state = try device.makeComputePipelineState(descriptor: d, options: [.bindingInfo], reflection: &reflection)
                 objects[id] = state
+                if let reflection { shaderWrites[id] = Set(reflection.bindings.filter { $0.type == .texture && $0.access != .readOnly }.map { "t\($0.index)" }) }
                 names[id] = names[function] ?? "?"
                 w.i32(0); w.u32(UInt32(state.threadExecutionWidth)); w.u32(UInt32(state.maxTotalThreadsPerThreadgroup)); w.u32(UInt32(state.staticThreadgroupMemoryLength)); w.text("")
             } catch { w.i32(-1); w.u32(0); w.u32(0); w.u32(0); w.text("\(error)") }
@@ -412,18 +416,21 @@ final class Host {
             if hasVertexDescriptor { d.vertexDescriptor = vertexDescriptor }
             do {
                 var reflection: MTLRenderPipelineReflection?
-                objects[id] = try device.makeRenderPipelineState(descriptor: d, options: check ? [.bindingInfo] : [], reflection: &reflection)
+                objects[id] = try device.makeRenderPipelineState(descriptor: d, options: [.bindingInfo], reflection: &reflection)
                 if let reflection {
                     // what its shaders read, for the check at each draw (METALHOST_CHECK)
                     var wanted: [String] = []
+                    var writes: Set<String> = []
                     for (stage, bindings) in [("v", reflection.vertexBindings), ("f", reflection.fragmentBindings)] {
                         for b in bindings where b.isUsed {
+                            if b.type == .texture, b.access != .readOnly { writes.insert("\(stage)t\(b.index)") }
                             let kind = b.type == .texture ? "t" : b.type == .sampler ? "s" : b.type == .buffer ? "" : "?\(b.type.rawValue):"
                             wanted.append("\(stage)\(kind)\(b.index)")
                             bindingNames["\(id):\(stage)\(kind)\(b.index)"] = b.name
                         }
                     }
                     needs[id] = wanted
+                    shaderWrites[id] = writes
                 }
                 names[id] = (names[vertex] ?? "?") + "+" + (names[fragment] ?? "-")
                 w.i32(0); w.u32(0); w.text("")
@@ -481,6 +488,18 @@ final class Host {
     }
 
     // A buffer the command buffer may write: as it is now, to say afterwards what changed
+    /// A texture a shader may write where it is bound (not a pass's attachment): what the GPU leaves in it goes back
+    /// to the program's bytes as an attachment's does. (SwiftUI's renderer writes a tinted icon's artwork into a
+    /// surface from a fragment shader and reads the surface back; not copied back, the artwork was missing.)
+    func wrote(_ id: UInt64) {
+        drawn.insert(id)
+        let id = roots[id] ?? id
+        if let link = links[id] { written.insert(id); gpuOwned.insert(id); touch(link.buffer) }
+    }
+    func wroteBound(_ pipeline: UInt64, all: Bool) {
+        for (slot, id) in boundTextures where all || shaderWrites[pipeline]?.contains(slot) == true { wrote(id) }
+    }
+
     func touch(_ id: UInt64) {
         guard before[id] == nil, let b = buffer(id) else { return }
         before[id] = Data(bytes: b.contents(), count: b.length)
@@ -586,15 +605,17 @@ final class Host {
                 if layers != 0 { pass.renderTargetArrayLength = layers }
                 if samples != 0 { pass.defaultRasterSampleCount = samples }
                 render = commands.makeRenderCommandEncoder(descriptor: pass)
-                bound = []; current = [:]
+                bound = []; current = [:]; boundTextures = [:]; pipelineNow = 0
                 story.append("pass " + (0 ..< 8).compactMap { i in pass.colorAttachments[i].texture.map { "c\(i)=\($0.label ?? "") \($0.width)x\($0.height) format \($0.pixelFormat.rawValue) s\($0.sampleCount) load \(pass.colorAttachments[i].loadAction.rawValue) store \(pass.colorAttachments[i].storeAction.rawValue)\(pass.colorAttachments[i].resolveTexture.map { " resolve " + ($0.label ?? "") } ?? "")" } }.joined(separator: ", ")
                              + (pass.depthAttachment.texture != nil ? " depth" : "") + (pass.stencilAttachment.texture != nil ? " stencil" : ""))
             case 10: // CS_BEGIN
                 end()
                 compute = commands.makeComputeCommandEncoder(dispatchType: c.u32() == 1 ? .concurrent : .serial)
+                boundTextures = [:]; pipelineNow = 0
             case 11:
                 let pipeline = c.u64()
                 story.append("compute " + (names[pipeline] ?? "?"))
+                pipelineNow = pipeline
                 if let state = objects[pipeline] as? MTLComputePipelineState { compute?.setComputePipelineState(state) }
             case 12:
                 let id = c.u64(), offset = c.int(), index = Int(c.u32())
@@ -606,7 +627,8 @@ final class Host {
                 bytes.withUnsafeBytes { if let base = $0.baseAddress { compute?.setBytes(base, length: length, index: index) } }
             case 14:
                 let id = c.u64(), index = Int(c.u32())
-                let t = id == 0 ? nil : use(id, writes: true)
+                let t = id == 0 ? nil : use(id, writes: false)
+                boundTextures["t\(index)"] = id == 0 ? nil : id
                 story.append("t\(index)=\(String(id, radix: 16)) \(t.map { "\($0.width)x\($0.height) f\($0.pixelFormat.rawValue)" } ?? "none")")
                 compute?.setTexture(t, index: index)
             case 15:
@@ -622,6 +644,7 @@ final class Host {
                 _ = c.u32()
                 let grid = MTLSize(width: c.int(), height: c.int(), depth: c.int()), group = MTLSize(width: c.int(), height: c.int(), depth: c.int())
                 story.append("dispatch \(threadgroups ? "groups" : "threads") \(grid.width)x\(grid.height)x\(grid.depth) of \(group.width)x\(group.height)x\(group.depth)")
+                wroteBound(pipelineNow, all: shaderWrites[pipelineNow] == nil)
                 if threadgroups { compute?.dispatchThreadgroups(grid, threadsPerThreadgroup: group) } else { compute?.dispatchThreads(grid, threadsPerThreadgroup: group) }
             case 18: compute?.memoryBarrier(scope: MTLBarrierScope(rawValue: UInt(c.u64() & 3))) // (buffers and textures: all a compute pass has)
             case 19, 49: break // (a resource is used: nothing to tell Metal beyond its being bound)
@@ -632,6 +655,7 @@ final class Host {
             case 22:
                 let indirect = c.u64(), offset = c.int()
                 let group = MTLSize(width: c.int(), height: c.int(), depth: c.int())
+                wroteBound(pipelineNow, all: shaderWrites[pipelineNow] == nil)
                 if let b = buffer(indirect) { compute?.dispatchThreadgroups(indirectBuffer: b, indirectBufferOffset: offset, threadsPerThreadgroup: group) }
             case 23:
                 let width = Int(c.u32()), height = Int(c.u32())
@@ -660,6 +684,7 @@ final class Host {
             case 33:
                 let id = c.u64(), stage = c.u32(), index = Int(c.u32())
                 let t = id == 0 ? nil : use(id, writes: false)
+                boundTextures["\(stage == 0 ? "vt" : "ft")\(index)"] = id == 0 ? nil : id
                 if t != nil { bound.insert("\(stage == 0 ? "vt" : "ft")\(index)") } else { bound.remove("\(stage == 0 ? "vt" : "ft")\(index)") }
                 story.append("\(stage == 0 ? "vt" : "ft")\(index)=\(String(id, radix: 16)) \(t.map { "\($0.width)x\($0.height) f\($0.pixelFormat.rawValue) m\($0.mipmapLevelCount) s\($0.sampleCount)" } ?? "none")")
                 if stage == 0 { render?.setVertexTexture(t, index: index) } else { render?.setFragmentTexture(t, index: index) }
@@ -688,14 +713,14 @@ final class Host {
             case 45: render?.setDepthClipMode(cast(c.u32(), to: MTLDepthClipMode.self))
             case 46:
                 let primitive = cast(c.u32(), to: MTLPrimitiveType.self), start = Int(c.u32()), vertices = Int(c.u32()), instances = Int(c.u32()), base = Int(c.u32())
-                missing(); hex()
+                missing(); hex(); wroteBound(pipelineNow, all: false)
                 story.append("draw \(primitive.rawValue) \(start)+\(vertices) x\(instances) base \(base)")
                 draws += 1
                 if draws <= drawLimit { render?.drawPrimitives(type: primitive, vertexStart: start, vertexCount: vertices, instanceCount: max(1, instances), baseInstance: base) }
             case 47:
                 let primitive = cast(c.u32(), to: MTLPrimitiveType.self), indices = Int(c.u32()), type = cast(c.u32(), to: MTLIndexType.self), instances = Int(c.u32())
                 let indexBuffer = c.u64(), offset = c.int(), baseVertex = Int(c.i32()), baseInstance = Int(c.u32())
-                missing(); hex()
+                missing(); hex(); wroteBound(pipelineNow, all: false)
                 story.append("indexed \(primitive.rawValue) \(indices) type \(type.rawValue) x\(instances) in \(String(indexBuffer, radix: 16))+\(offset)/\(buffer(indexBuffer)?.length ?? -1) base \(baseVertex) \(baseInstance)")
                 draws += 1
                 if draws <= drawLimit, let b = buffer(indexBuffer) {
