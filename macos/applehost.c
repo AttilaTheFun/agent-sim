@@ -1485,6 +1485,52 @@ static void answer(struct linux_mcontext* mc, long ret)
 	}
 }
 
+// Orphans. A process whose parent ends becomes process 1's child, on Linux as in XNU; XNU itself then takes such a
+// child away when it ends (it never asks launchd, which waits only for the processes it started). Linux leaves
+// it a zombie until its new parent waits, and launchd never does: the zombies stayed for good, in the process group
+// they were started in. Bazel's process-wrapper waits until a command's group holds only its leader: one grandchild
+// that had outlived its parent, and no action ever finished. So in process 1: the processes launchd itself starts
+// are noted (posix_spawn), and a zombie child that is none of them is waited for here, on launchd's way into a
+// system call (a child's end sends it SIGCHLD, so it comes this way), at most every 20 ms.
+static uint8_t launchd_started[1 << 19]; // one bit for each process ID (Linux's largest is 2^22)
+static int launchd_starting;
+static void note_started(long pid)
+{
+	if (pid > 0 && pid < (long) sizeof(launchd_started) * 8)
+		__atomic_or_fetch(&launchd_started[pid >> 3], (uint8_t) (1 << (pid & 7)), __ATOMIC_RELAXED);
+}
+static void reap_orphans(void)
+{
+	static uint64_t last;
+	static int busy;
+	struct { long seconds, nanoseconds; } now;
+	if (linux_syscall(1 /* CLOCK_MONOTONIC */, (long) &now, 0, 0, 0, 0, 113 /* clock_gettime */) != 0)
+		return;
+	uint64_t t = (uint64_t) now.seconds * 1000 + now.nanoseconds / 1000000, before = __atomic_load_n(&last, __ATOMIC_RELAXED);
+	if (t - before < 20 || __atomic_load_n(&launchd_starting, __ATOMIC_ACQUIRE) || __atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE))
+		return;
+	__atomic_store_n(&last, t, __ATOMIC_RELAXED);
+	// (the main thread's children: where Linux puts a process it hands to process 1)
+	char list[4096];
+	long fd = linux_syscall(-100, (long) "/proc/1/task/1/children", 0 /* O_RDONLY */, 0, 0, 0, 56 /* openat */);
+	long length = fd >= 0 ? linux_syscall(fd, (long) list, sizeof(list) - 1, 0, 0, 0, 63 /* read */) : 0;
+	if (fd >= 0)
+		linux_syscall(fd, 0, 0, 0, 0, 0, LINUX_NR_close);
+	for (long at = 0; at < length; )
+	{
+		long pid = 0;
+		while (at < length && list[at] >= '0' && list[at] <= '9')
+			pid = pid * 10 + (list[at++] - '0');
+		while (at < length && (list[at] < '0' || list[at] > '9'))
+			at++;
+		if (pid <= 1 || pid >= (long) sizeof(launchd_started) * 8 || (launchd_started[pid >> 3] & (1 << (pid & 7))))
+			continue;
+		// (not launchd's own: gone if it has ended, left alone if it still runs)
+		linux_syscall(pid, 0, 1 /* WNOHANG */, 0, 0, 0, 260 /* wait4 */);
+	}
+	__atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
+}
+
 static int event_sockets[8], event_socket_count;
 
 static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
@@ -1492,6 +1538,11 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	long nr = (int) mc->x[16];
 	long args[9];
 	memcpy(args, &mc->x[0], 9 * sizeof(long));
+	static int process_one = -1;
+	if (process_one < 0)
+		process_one = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */) == 1;
+	if (process_one)
+		reap_orphans();
 	if (nr == 0) // syscall(2): the number is the first argument
 	{
 		nr = args[0];
@@ -1783,7 +1834,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		// A child that is to start in another audit session (launchd, for what it starts in loginwindow's): the
 		// port action that names the session's port. The child is told by a variable of its environment, which its
 		// own applehost takes out again before the program sees it.
+		// (while one is being started nothing is waited for: its ID is not noted yet)
+		__atomic_add_fetch(&launchd_starting, 1, __ATOMIC_ACQUIRE);
 		ret = audit_spawn(nr, args);
+		if (ret == 0 && args[0])
+			note_started(*(const int*) args[0]);
+		__atomic_sub_fetch(&launchd_starting, 1, __ATOMIC_RELEASE);
 		break;
 	case SYS_coalition:
 	{
