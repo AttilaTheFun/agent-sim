@@ -111,10 +111,9 @@ and rules_applecross's `tools/xcode_equivalence.py` lists between a Mac's build 
 between two Mac builds: the signature and the executable. On mtlvk with no GPU (Mesa's lavapipe, no Mac anywhere)
 the icons are the Mac's to within 2 levels of 255 in 99.8% of their pixels (3 at most; 85% of them equal), 16 of
 Assets.car's 22 renditions are the Mac's byte for byte, and the tool says the same with `--approximate-icon-rasters`.
-Not there yet:
-name lookup (getaddrinfo goes through NECP system calls that are not emulated: fetch nothing, give Bazel a
-`--repository_cache`), and compiles that share a module cache corrupt it when they run side by side (`--jobs=1` for
-those). Xcode alone is enough (no simulator runtime).
+Compiles run side by side (a clean build of Visor, 677 actions on 8 cores, takes about four minutes); the machine ID
+`boot.sh` makes is what lets clang lock the module cache. Not there yet: name lookup (getaddrinfo goes through NECP
+system calls that are not emulated: fetch nothing, give Bazel a `--repository_cache`). Xcode alone is enough (no simulator runtime).
 
 **Known faults** (2026-12-01). HEIF pictures decode (`sips` on a `.heic`, in a booted system: the decoder is an XPC service) but for a
 band at the bottom of a large one. In the simulator: home-screen icons are the generic placeholder (the grid; the Mac's
