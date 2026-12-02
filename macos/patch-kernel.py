@@ -425,3 +425,9 @@ if "proc_is_zombie" not in s:
 			}
 """, 1)
     open(p, "w").write(s)
+if "static bool proc_is_zombie(const char* name);" not in s:
+    # (declared before the list is walked, where it is first used)
+    old = "static bool kernel_proc_matches(int what, int flag)\n"
+    assert old in s
+    s = s.replace(old, "static bool proc_is_zombie(const char* name);\n" + old, 1)
+    open(p, "w").write(s)
