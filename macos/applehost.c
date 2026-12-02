@@ -2667,6 +2667,17 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	case SYS_crossarch_trap:
 		ret = -78; // ENOSYS: not a translated process
 		break;
+	case 236: // setxattr
+	case 237: // fsetxattr
+		// A code signature kept in extended attributes (com.apple.cs.CodeDirectory and the like, on a signed file
+		// that is no Mach-O: some kilobytes) is more than ext4 keeps for one file (a block, 4 KB, for all of a
+		// file's attributes: ENOSPC). APFS has no such limit, and cpio, unpacking Swift's toolchain package for
+		// Bazel, takes the refusal for "Failed to restore metadata" and fails the whole archive. Nothing here
+		// checks such a signature: said to be kept, and not kept.
+		ret = bsd(nr, args);
+		if (ret == -28 /* ENOSPC */ && args[1] && strncmp((const char*) args[1], "com.apple.cs.", 13) == 0)
+			ret = 0;
+		break;
 	case 501: // necp_open
 		ret = necp_open_here();
 		break;
