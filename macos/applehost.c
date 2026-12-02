@@ -1563,11 +1563,12 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 	long nr = (int) mc->x[16];
 	long args[9];
 	memcpy(args, &mc->x[0], 9 * sizeof(long));
-	static int process_one = -1;
-	if (process_one < 0)
-		process_one = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */) == 1;
-	if (process_one)
+	// (asked every time: a process launchd forks is no process 1)
+	bool process_one = linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */) == 1;
+	if (process_one && nr != 2 && nr != 66 && nr != 244)
 		reap_orphans();
+	if (process_one && (nr == 2 || nr == 66))
+		__atomic_add_fetch(&launchd_starting, 1, __ATOMIC_ACQUIRE);
 	if (nr == 0) // syscall(2): the number is the first argument
 	{
 		nr = args[0];
@@ -2743,6 +2744,13 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		mc->x[0] = ret;
 		mc->pstate &= ~PSTATE_C;
 		return;
+	}
+	// (a process launchd made by fork is launchd's to wait for, like one it spawned)
+	if (process_one && (nr == 2 || nr == 66))
+	{
+		if (ret > 0 && linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */) == 1)
+			note_started(ret);
+		__atomic_sub_fetch(&launchd_starting, 1, __ATOMIC_RELEASE);
 	}
 	answer(mc, ret);
 }
