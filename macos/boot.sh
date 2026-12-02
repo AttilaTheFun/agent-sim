@@ -14,6 +14,42 @@ stop; sleep 1
 # gives the lock up: compiles that run side by side each build the same modules into the shared cache and read each
 # other's half-written ones ("module 'os_object' is defined in both X and X"). One is made here, once.
 [ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id 2>/dev/null || echo "boot.sh: no /etc/machine-id, and none could be made" >&2
+# The network as Linux has it, for configd (dev.agent-sim.network, made by make-root.sh, runs this at boot): the
+# default route's interface, its address and mask, the router, resolv.conf's name servers. Said again until configd
+# has taken it (it starts beside this).
+NET_IF=$(ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
+NET_ROUTER=$(ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit }}')
+NET_CIDR=$(ip -4 -o addr show dev "${NET_IF:-none}" 2>/dev/null | awk '{print $4; exit}')
+NET_DNS=$(awk '$1 == "nameserver" && $2 !~ /:/ { printf "%s ", $2 }' /etc/resolv.conf 2>/dev/null)
+if [ -n "$NET_IF" ] && [ -n "$NET_CIDR" ] && [ -d "$ROOT/private/var/db" ]; then
+	NET_ADDR=${NET_CIDR%/*}
+	bits=${NET_CIDR#*/}; mask=$(( 0xffffffff << (32 - bits) & 0xffffffff ))
+	NET_MASK=$(( mask >> 24 & 255 )).$(( mask >> 16 & 255 )).$(( mask >> 8 & 255 )).$(( mask & 255 ))
+	cat > "$ROOT/private/var/db/agent-sim-network.sh" <<NETWORK
+for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+/usr/sbin/scutil <<END
+d.init
+d.add Active TRUE
+set State:/Network/Interface/$NET_IF/Link
+d.init
+d.add Addresses * $NET_ADDR
+d.add SubnetMasks * $NET_MASK
+set State:/Network/Interface/$NET_IF/IPv4
+d.init
+d.add Addresses * $NET_ADDR
+d.add SubnetMasks * $NET_MASK
+${NET_ROUTER:+d.add Router $NET_ROUTER}
+d.add InterfaceName $NET_IF
+set State:/Network/Service/AGENT-SIM-0/IPv4
+d.init
+d.add ServerAddresses * ${NET_DNS:-1.1.1.1}
+set State:/Network/Service/AGENT-SIM-0/DNS
+END
+/usr/sbin/scutil --dns 2>/dev/null | /usr/bin/grep -q "nameserver\\[0\\]" && exit 0
+sleep 2
+done
+NETWORK
+fi
 # Linux lends a user 128 inotify instances; the emulation makes one for each watched file's kqueue (a vnode event
 # source of libdispatch). A logged-in desktop gets by; with an iOS simulator's processes beside it the next watch
 # fails ("Too many open files"), which libdispatch takes for a bug in its client and stops the process: the

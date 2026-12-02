@@ -139,6 +139,28 @@ cat > root/System/Library/LaunchDaemons/dev.agent-sim.run.plist <<'PLIST'
 PLIST
 [ -e root/private/var/db/agent-sim-run.sh ] || echo "echo RUN-DONE" > root/private/var/db/agent-sim-run.sh
 
+# The container's network, said to configd at boot: boot.sh writes <root>/private/var/db/agent-sim-network.sh with
+# the interface, address, router and name servers Linux has (a Mac's configd learns them from its own interfaces and
+# DHCP, neither of which is here). Without it no service is primary and resolvers have no servers.
+cat > root/System/Library/LaunchDaemons/dev.agent-sim.network.plist <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.agent-sim.network</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>/private/var/db/agent-sim-network.sh</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+</dict>
+</plist>
+PLIST
+[ -e root/private/var/db/agent-sim-network.sh ] || echo "exit 0" > root/private/var/db/agent-sim-network.sh
+
 # the cache, baked, where applehost looks for it, with Apple's dyld beside it
 mkdir -p root/System/Library/dyld
 dscbake "$(ls -d cache/*/ | head -1)" root/System/Library/dyld/baked
