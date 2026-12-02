@@ -9,6 +9,11 @@ export DPREFIX=${DPREFIX:-$HOME/.macos-prefix}
 LOG=$(mktemp /tmp/macos-boot.XXXXXX)
 stop() { for p in $(ps -eo pid,args | awk -v d="darlingserver $DPREFIX" 'index($0, d) && !/awk/ {print $1}'); do kill -9 "$p"; done; }
 stop; sleep 1
+# The Mac's UUID (gethostuuid, IOPlatformUUID) is made from Linux's machine ID, which a container's image leaves
+# empty. Without one gethostuuid fails, and clang, whose lock on a module being built names its owner by that UUID,
+# gives the lock up: compiles that run side by side each build the same modules into the shared cache and read each
+# other's half-written ones ("module 'os_object' is defined in both X and X"). One is made here, once.
+[ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id 2>/dev/null || echo "boot.sh: no /etc/machine-id, and none could be made" >&2
 # Linux lends a user 128 inotify instances; the emulation makes one for each watched file's kqueue (a vnode event
 # source of libdispatch). A logged-in desktop gets by; with an iOS simulator's processes beside it the next watch
 # fails ("Too many open files"), which libdispatch takes for a bug in its client and stops the process: the
