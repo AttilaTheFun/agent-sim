@@ -104,8 +104,13 @@ later boots reach the home screen in about three). `simctl boot` answers in abou
 
 **Building** (2026-12-02). Bazel 9.3.1 (its Java server, its sandbox and process-wrapper) builds Visor's iPhone app
 in the container with rules_applecross's toolchain and Xcode's SDKs, actool and ibtool: the same 24 files as a Mac's
-build, 19 of them byte for byte, the executable but for the 31 bytes that differ between two Mac builds too. What
-differs: the app icon actool renders (the artwork, without its glass shading) and with it Assets.car. Not there yet:
+build, 19 of them byte for byte, the executable but for the 31 bytes that differ between two Mac builds too. With
+the GPU's commands run by Metal itself on the same Mac (`metalhost/`: `relay.py` in the container, `metalhost` on a
+Mac, which dials it), the app icons actool renders and Assets.car (all 22 renditions) are the Mac's byte for byte,
+and rules_applecross's `tools/xcode_equivalence.py` lists between a Mac's build and the container's what it lists
+between two Mac builds: the signature and the executable. On mtlvk (software) the icon still lacks its glass
+shading: what fixed it at `metalhost` (a texture over a buffer is the GPU's once drawn into, through a view too, and
+what a shader writes into a bound texture is read back) is owed there. Not there yet:
 name lookup (getaddrinfo goes through NECP system calls that are not emulated: fetch nothing, give Bazel a
 `--repository_cache`), and compiles that share a module cache corrupt it when they run side by side (`--jobs=1` for
 those). Xcode alone is enough (no simulator runtime).
