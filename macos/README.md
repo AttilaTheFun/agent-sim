@@ -102,6 +102,14 @@ $U $DEVELOPER_DIR/usr/bin/simctl io booted screenshot /Volumes/SystemRoot/tmp/sa
 with a boot of 300 seconds or more, 400 for a device's first boot (it shows its progress bar for some minutes;
 later boots reach the home screen in about three). `simctl boot` answers in about 20 s.
 
+**Building** (2026-12-02). Bazel 9.3.1 (its Java server, its sandbox and process-wrapper) builds Visor's iPhone app
+in the container with rules_applecross's toolchain and Xcode's SDKs, actool and ibtool: the same 24 files as a Mac's
+build, 19 of them byte for byte, the executable but for the 31 bytes that differ between two Mac builds too. What
+differs: the app icon actool renders (the artwork, without its glass shading) and with it Assets.car. Not there yet:
+name lookup (getaddrinfo goes through NECP system calls that are not emulated: fetch nothing, give Bazel a
+`--repository_cache`), and compiles that share a module cache corrupt it when they run side by side (`--jobs=1` for
+those). Xcode alone is enough (no simulator runtime).
+
 **Known faults** (2026-12-01). HEIF pictures decode (`sips` on a `.heic`, in a booted system: the decoder is an XPC service) but for a
 band at the bottom of a large one. In the simulator: home-screen icons are the generic placeholder (the grid; the Mac's
 own icon service draws real icons since command buffers submitted several at once are run),
