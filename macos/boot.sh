@@ -21,9 +21,10 @@ done
 # what Metal draws (macos/iokitd/MetalHost.h). setup-arm64.sh builds it; without it nothing is drawn.
 MTLVK_BIN=${MTLVK:-$HOME/x86sim/linux/mtlvk/target/release/mtlvk}
 MTLVK_SOCKET=/tmp/macos-mtlvk.sock
+# (METAL_HOST_READY=1: something else already listens there, macos/metalhost/relay.py for a Mac's own Metal: left alone)
 [ -f /tmp/macos-mtlvk.pid ] && kill "$(cat /tmp/macos-mtlvk.pid)" 2>/dev/null
-rm -f "$MTLVK_SOCKET"
-if [ -x "$MTLVK_BIN" ]; then
+[ -n "$METAL_HOST_READY" ] || rm -f "$MTLVK_SOCKET"
+if [ -z "$METAL_HOST_READY" ] && [ -x "$MTLVK_BIN" ]; then
 	(setsid "$MTLVK_BIN" "$MTLVK_SOCKET" > /tmp/macos-mtlvk.log 2>&1 < /dev/null & echo $! > /tmp/macos-mtlvk.pid)
 	for i in $(seq 1 50); do [ -S "$MTLVK_SOCKET" ] && break; sleep 0.1; done
 fi
