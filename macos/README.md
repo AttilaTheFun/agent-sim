@@ -117,6 +117,29 @@ downloader over HTTPS): `boot.sh` says the container's interface, router and nam
 answers NECP (the kernel's side of Network.framework's paths, which mDNSResponder asks its servers over) with one
 path over that interface; IPv4 only, and none of the kernel's flows or policies. Xcode alone is enough (no simulator runtime).
 
+**Metal itself as the GPU's host** (2026-12-02; `metalhost/`). mtlvk draws on Vulkan; for what a Mac draws, bit for
+bit, iokitd's commands go to a Mac's Metal instead:
+
+1. In the container, before the boot: `python3 -u macos/metalhost/relay.py /tmp/macos-mtlvk.sock <port>` (a port of
+   the container that a Mac can reach: a Nimbus lease's forwarded one). It keeps the buffers' memory, which no Mac
+   across a network can map, in step both ways.
+2. On a Mac (a Nimbus macOS VM): `swiftc -O -o metalhost macos/metalhost/main.swift`, then
+   `metalhost --connect <container's address>:<port>` in a loop (it ends when a boot does; from a Nimbus VM the
+   container's forwarded port is at 192.168.64.1).
+3. Boot with `METAL_HOST_READY=1` (`boot.sh` then leaves the socket to the relay and starts no mtlvk). One program of
+   the container is one "program number" at the host: a command buffer's ID >> 40.
+
+For looking at what is drawn, all at the host and by its environment: `METALHOST_STORIES=1` (every command buffer in
+short: its pass, pipelines by their functions' names, bindings, draws), `METALHOST_DUMP=<dir>` (the textures each one
+drew, raw, level 0, rows packed: `<ordinal>-<texture>-<W>x<H>-f<format>.raw`; `METALHOST_DUMP_READS=1` for those it
+read too), `METALHOST_HEX=<command buffer>` (bound buffers' bytes and what the shaders read, at each draw),
+`METALHOST_CHECK=1` (a draw whose shaders read what is not bound), and `METALHOST_RECORD=<file>` with
+`metalhost --replay <file>`: a run again in seconds without the container, `METALHOST_ONLY=<program>` for one
+program's command buffers (always: the desktop's own passes over its wallpaper's two-plane surface hang the GPU, and
+enough of them took a VM's GPU away until it was restarted), `METALHOST_LIMIT=<n>` to stop the `METALHOST_HEX`
+command buffer after n draws; a replay ends at that command buffer and keeps its working attachments. A record holds
+Apple's shaders: it stays in the lease it was made in.
+
 **Known faults** (2026-12-01). HEIF pictures decode (`sips` on a `.heic`, in a booted system: the decoder is an XPC service) but for a
 band at the bottom of a large one. In the simulator: home-screen icons are the generic placeholder (the grid; the Mac's
 own icon service draws real icons since command buffers submitted several at once are run),
