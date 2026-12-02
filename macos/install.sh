@@ -189,7 +189,7 @@ PY
 # while the program execs and once the thread has ended; a call into the program that finishes just then gave the
 # null pointer to the semaphore's "up" and the server stopped, and with it every program of the container, a few
 # seconds into some boots and more often under load (a build's many short processes).
-sed -i 's/^\(\t*\)dtape_semaphore_up(_s2cPerformSempahore);/\1if (_s2cPerformSempahore) dtape_semaphore_up(_s2cPerformSempahore);/' "$D/src/external/darlingserver/src/thread.cpp"
+sed -i 's/^\(\t*\)dtape_semaphore_up(_s2cPerformSempahore);/\1if (_s2cPerformSempahore) dtape_semaphore_up(_s2cPerformSempahore);/; s/if (!dtape_semaphore_down_simple(_s2cPerformSempahore)) {/if (!_s2cPerformSempahore || !dtape_semaphore_down_simple(_s2cPerformSempahore)) {/' "$D/src/external/darlingserver/src/thread.cpp"
 # darlingserver's XNU: mach_ports_register takes a port whose receive right is immovable, as today's XNU does
 # (launchd makes its bootstrap port so, then registers it; the older check refused it and launchd aborted)
 sed -i 's/if (IP_VALID(ports\[i\]) \&\& (ports\[i\]->ip_immovable_receive || ports\[i\]->ip_immovable_send)) {/if (IP_VALID(ports[i]) \&\& ports[i]->ip_immovable_send) {/' "$D/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_tt.c"
