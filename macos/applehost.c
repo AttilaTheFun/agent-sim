@@ -1511,7 +1511,10 @@ static void reap_orphans(void)
 		return;
 	__atomic_store_n(&last, t, __ATOMIC_RELAXED);
 	// (Every process's state and parent, from /proc: this kernel has no list of a process's children there.)
-	long directory = linux_syscall(-100, (long) "/proc", 0x4000 /* O_DIRECTORY, on arm64 */, 0, 0, 0, 56 /* openat */);
+	// (opened as the program would, through the emulation: the container's own /proc, where process IDs are the
+	// container's. Linux's "/proc" from here is the one outside, with other numbers and launchd not process 1.)
+	long open_directory[9] = { (long) "/proc", 0x100000 /* O_DIRECTORY, Darwin's */ };
+	long directory = bsd(5, open_directory);
 	char entries[8192];
 	for (long length; directory >= 0 && (length = linux_syscall(directory, (long) entries, sizeof(entries), 0, 0, 0, 61 /* getdents64 */)) > 0; )
 		for (long at = 0; at < length; )
@@ -1530,10 +1533,14 @@ static void reap_orphans(void)
 			for (const char* c = name; *c >= '0' && *c <= '9' && k < 30; c++)
 				path[k++] = *c;
 			memcpy(path + k, "/stat", 6);
-			long fd = linux_syscall(-100, (long) path, 0 /* O_RDONLY */, 0, 0, 0, 56 /* openat */);
+			long open_stat[9] = { (long) path, 0 /* O_RDONLY */ };
+			long fd = bsd(5, open_stat);
 			long got = fd >= 0 ? linux_syscall(fd, (long) stat, sizeof(stat) - 1, 0, 0, 0, 63 /* read */) : 0;
 			if (fd >= 0)
-				linux_syscall(fd, 0, 0, 0, 0, 0, LINUX_NR_close);
+			{
+				long close_stat[9] = { fd };
+				bsd(6, close_stat);
+			}
 			// ("ID (name) state parent ...": the name may hold parentheses of its own, so from its last one)
 			long end = got;
 			while (end > 0 && stat[end - 1] != ')')
@@ -1542,7 +1549,10 @@ static void reap_orphans(void)
 				linux_syscall(pid, 0, 1 /* WNOHANG */, 0, 0, 0, 260 /* wait4 */);
 		}
 	if (directory >= 0)
-		linux_syscall(directory, 0, 0, 0, 0, 0, LINUX_NR_close);
+	{
+		long close_directory[9] = { directory };
+		bsd(6, close_directory);
+	}
 	__atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
 }
 
