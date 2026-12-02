@@ -313,7 +313,19 @@ final class Host {
             let where_ = region(&r)
             let level = Int(r.u32()), slice = Int(r.u32()), bytesPerRow = r.int(), bytesPerImage = r.int(), length = r.int()
             var bytes = Data(count: max(0, length))
-            if let t = texture(id), length > 0 {
+            if let t = texture(id), length > 0, t.storageMode == .private {
+                // (the GPU's own: its bytes come by way of a buffer; getBytes is for textures the CPU shares)
+                if let queue = device.makeCommandQueue(), let commands = queue.makeCommandBuffer(), let blit = commands.makeBlitCommandEncoder(),
+                   let into = device.makeBuffer(length: length, options: .storageModeShared) {
+                    blit.copy(from: t, sourceSlice: slice, sourceLevel: level, sourceOrigin: where_.origin, sourceSize: where_.size,
+                              to: into, destinationOffset: 0, destinationBytesPerRow: bytesPerRow, destinationBytesPerImage: max(bytesPerImage, bytesPerRow * where_.size.height))
+                    blit.endEncoding()
+                    commands.commit()
+                    commands.waitUntilCompleted()
+                    bytes.withUnsafeMutableBytes { _ = memcpy($0.baseAddress!, into.contents(), length) }
+                    w.i32(commands.error == nil ? 0 : -1)
+                } else { w.i32(-1) }
+            } else if let t = texture(id), length > 0 {
                 bytes.withUnsafeMutableBytes { t.getBytes($0.baseAddress!, bytesPerRow: bytesPerRow, bytesPerImage: bytesPerImage, from: where_, mipmapLevel: level, slice: slice) }
                 w.i32(0)
             } else { w.i32(-1) }

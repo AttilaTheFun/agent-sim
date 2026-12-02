@@ -9,6 +9,7 @@
 # Everything else passes through as it is.
 #
 #   relay.py <unix socket path> <tcp port>
+#   RELAY_RECORD=<file>: every message for the host is kept there too (macos/metalhost/replay.py)
 #
 # iokitd connects to the path (IOKITD_MTLVK_SOCKET; macos/boot.sh leaves it alone with METAL_HOST_READY=1),
 # the host dials the port (a Nimbus VM reaches a container's forwarded port, not the other way round). One iokitd
@@ -17,6 +18,7 @@
 import array, mmap, os, socket, struct, sys, threading
 
 PAGE = 16384
+RECORD = open(os.environ["RELAY_RECORD"], "wb") if os.environ.get("RELAY_RECORD") else None
 HEADER = struct.Struct("<IIQ")
 
 
@@ -57,6 +59,9 @@ class Pair:
     def send_host(self, operation, sequence, payload):
         with self.to_host:
             self.host.sendall(HEADER.pack(operation, len(payload), sequence) + payload)
+            if RECORD:
+                # (what the host is sent, as it is sent: replay.py plays it into any host again)
+                RECORD.write(HEADER.pack(operation, len(payload), sequence) + payload)
 
     def sync(self):
         # what the program wrote into its buffers since the host was last told
@@ -196,6 +201,8 @@ def main():
         while all(thread.is_alive() for thread in threads):
             threads[0].join(0.5)
         print(f"relay: closed ({pair.sent} bytes of buffers sent, {pair.received} received)", flush=True)
+        if RECORD:
+            RECORD.flush()
         for sock in (program, host):
             try:
                 sock.shutdown(socket.SHUT_RDWR)
