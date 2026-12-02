@@ -112,8 +112,10 @@ between two Mac builds: the signature and the executable. On mtlvk with no GPU (
 the icons are the Mac's to within 2 levels of 255 in 99.8% of their pixels (3 at most; 85% of them equal), 16 of
 Assets.car's 22 renditions are the Mac's byte for byte, and the tool says the same with `--approximate-icon-rasters`.
 Compiles run side by side (a clean build of Visor, 677 actions on 8 cores, takes about four minutes); the machine ID
-`boot.sh` makes is what lets clang lock the module cache. Not there yet: name lookup (getaddrinfo goes through NECP
-system calls that are not emulated: fetch nothing, give Bazel a `--repository_cache`). Xcode alone is enough (no simulator runtime).
+`boot.sh` makes is what lets clang lock the module cache. Names resolve (getaddrinfo, curl, git and Bazel's
+downloader over HTTPS): `boot.sh` says the container's interface, router and name servers to configd, and applehost
+answers NECP (the kernel's side of Network.framework's paths, which mDNSResponder asks its servers over) with one
+path over that interface; IPv4 only, and none of the kernel's flows or policies. Xcode alone is enough (no simulator runtime).
 
 **Known faults** (2026-12-01). HEIF pictures decode (`sips` on a `.heic`, in a booted system: the decoder is an XPC service) but for a
 band at the bottom of a large one. In the simulator: home-screen icons are the generic placeholder (the grid; the Mac's
