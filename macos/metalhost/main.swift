@@ -11,6 +11,9 @@
 //
 //   metalhost --connect <host>:<port>     dial a relay that listens (a Nimbus VM reaches a container this way)
 //   metalhost --listen <port>             or wait for one
+//   metalhost --replay <file>             or do again what METALHOST_RECORD=<file> kept of an earlier run (every
+//                                         message as it came), answering no one: seconds, where the program that
+//                                         drew takes minutes, for looking at one drawing again and again
 //   METALHOST_LOG=1                       every operation on stderr
 //
 // Built with: swiftc -O -o metalhost main.swift
@@ -60,6 +63,7 @@ struct Writer {
 final class Wire {
     let fd: Int32
     private let lock = NSLock()
+    var silent = false
     init(fd: Int32) { self.fd = fd }
 
     func read(_ count: Int) -> Data? {
@@ -76,6 +80,7 @@ final class Wire {
     func send(_ operation: UInt32, _ sequence: UInt64, _ payload: Data) {
         var header = Writer()
         header.u32(operation); header.u32(UInt32(payload.count)); header.u64(sequence)
+        if silent { return }
         lock.lock(); defer { lock.unlock() }
         for piece in [header.data, payload] where !piece.isEmpty {
             var sent = 0
@@ -148,6 +153,7 @@ final class Host {
     var dumped = 0
     var current: [String: (UInt64, Int)] = [:]  // the render pass's buffers now ("f3" -> buffer, offset), for METALHOST_HEX
     var hexing = false
+    var draws = 0, drawLimit = Int.max        // METALHOST_LIMIT=<n>: the METALHOST_HEX command buffer stops drawing after n draws
     /// METALHOST_HEX=<command buffer, hex>: the first bytes of every buffer bound at each of its draws, into its story
     func hex() {
         guard hexing else { return }
@@ -493,6 +499,8 @@ final class Host {
         before = [:]; uploaded = []; written = []; drawn = []
         story = []
         hexing = ProcessInfo.processInfo.environment["METALHOST_HEX"] == String(id, radix: 16)
+        draws = 0
+        drawLimit = hexing ? ProcessInfo.processInfo.environment["METALHOST_LIMIT"].flatMap { Int($0) } ?? Int.max : Int.max
         var blit: MTLBlitCommandEncoder?
         var render: MTLRenderCommandEncoder?
         var compute: MTLComputeCommandEncoder?
@@ -664,13 +672,15 @@ final class Host {
                 let primitive = cast(c.u32(), to: MTLPrimitiveType.self), start = Int(c.u32()), vertices = Int(c.u32()), instances = Int(c.u32()), base = Int(c.u32())
                 missing(); hex()
                 story.append("draw \(primitive.rawValue) \(start)+\(vertices) x\(instances) base \(base)")
-                render?.drawPrimitives(type: primitive, vertexStart: start, vertexCount: vertices, instanceCount: max(1, instances), baseInstance: base)
+                draws += 1
+                if draws <= drawLimit { render?.drawPrimitives(type: primitive, vertexStart: start, vertexCount: vertices, instanceCount: max(1, instances), baseInstance: base) }
             case 47:
                 let primitive = cast(c.u32(), to: MTLPrimitiveType.self), indices = Int(c.u32()), type = cast(c.u32(), to: MTLIndexType.self), instances = Int(c.u32())
                 let indexBuffer = c.u64(), offset = c.int(), baseVertex = Int(c.i32()), baseInstance = Int(c.u32())
                 missing(); hex()
                 story.append("indexed \(primitive.rawValue) \(indices) type \(type.rawValue) x\(instances) in \(String(indexBuffer, radix: 16))+\(offset)/\(buffer(indexBuffer)?.length ?? -1) base \(baseVertex) \(baseInstance)")
-                if let b = buffer(indexBuffer) {
+                draws += 1
+                if draws <= drawLimit, let b = buffer(indexBuffer) {
                     render?.drawIndexedPrimitives(type: primitive, indexCount: indices, indexType: type, indexBuffer: b, indexBufferOffset: offset,
                                                   instanceCount: max(1, instances), baseVertex: baseVertex, baseInstance: baseInstance)
                 }
@@ -712,7 +722,7 @@ final class Host {
         before = [:]
         // METALHOST_DUMP=<directory>: every texture this command buffer may have written, as raw bytes
         // (<command buffer>-<texture>-<width>x<height>-f<format>.raw), for looking at a drawing pass by pass
-        if let directory = ProcessInfo.processInfo.environment["METALHOST_DUMP"], commands.error == nil {
+        if let directory = ProcessInfo.processInfo.environment["METALHOST_DUMP"], commands.error == nil, hexing || ProcessInfo.processInfo.environment["METALHOST_HEX"] == nil {
             for id in drawn.sorted() {
                 guard let t = texture(id), t.textureType == .type2D, t.sampleCount == 1, t.storageMode != .private, t.width >= 64, t.width <= 1280 else { continue }
                 let size: Int
@@ -760,19 +770,27 @@ setvbuf(stdout, nil, _IOLBF, 0)
 signal(SIGPIPE, SIG_IGN)
 let arguments = CommandLine.arguments
 var fd: Int32 = -1
+var replaying = false
 if arguments.count == 3, arguments[1] == "--connect" { fd = dial(arguments[2]) }
+else if arguments.count == 3, arguments[1] == "--replay" { fd = open(arguments[2], O_RDONLY); replaying = true }
 else if arguments.count == 3, arguments[1] == "--listen", let port = UInt16(arguments[2]) { fd = listen(on: port) }
-else { complain("usage: metalhost --connect <host>:<port> | --listen <port>"); exit(2) }
+else { complain("usage: metalhost --connect <host>:<port> | --listen <port> | --replay <file>"); exit(2) }
 guard fd >= 0 else { complain("no connection"); exit(1) }
 guard let device = MTLCreateSystemDefaultDevice() else { complain("no Metal device"); exit(1) }
 print("metalhost: \(device.name), connected")
 let wire = Wire(fd: fd)
+wire.silent = replaying
+let record = ProcessInfo.processInfo.environment["METALHOST_RECORD"].flatMap { path -> FileHandle? in
+    FileManager.default.createFile(atPath: path, contents: nil)
+    return FileHandle(forWritingAtPath: path)
+}
 let host = Host(device: device, wire: wire)
 while let header = wire.read(16) {
     var h = Reader(header)
     let operation = h.u32(), size = Int(h.u32()), sequence = h.u64()
     guard let payload = size == 0 ? Data() : wire.read(size) else { break }
     say("operation \(operation), \(size) bytes, sequence \(sequence)")
+    if let record { record.write(header); record.write(payload) }
     autoreleasepool { host.handle(operation, sequence, payload) }
 }
 print("metalhost: the connection closed")
