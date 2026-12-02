@@ -11,7 +11,7 @@
 #               every texture bound to a compute pass) as <ordinal>-<command buffer>-<texture>-<W>x<H>-f<format>.raw
 #   replay.py compare <dir of one host> <dir of another>
 #       each dump the two have in common: equal or not, how many values differ and by how much
-import os, socket, struct, sys
+import array, mmap, os, socket, struct, sys
 
 HEADER = struct.Struct("<IIQ")
 SIZES = {1: 1, 10: 1, 20: 2, 25: 2, 30: 2, 55: 4, 65: 4, 70: 4, 71: 4, 80: 4, 81: 4, 90: 4, 105: 8, 110: 8, 115: 8, 125: 16}
@@ -83,6 +83,8 @@ def play(arguments):
         sock, _ = server.accept()
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     host = Host(sock)
+    shared = "--unix" in options  # (a host on this machine takes buffers as memory)
+    memory = {}
     textures = {}  # texture -> (width, height, format, samples, type)
     ordinal = failed = played = 0
     for operation, sequence, payload in messages(record):
@@ -135,6 +137,25 @@ def play(arguments):
                 with open(os.path.join(dump, name), "wb") as f:
                     f.write(answer[16 : 16 + length])
             continue
+        if shared and operation == 2 and len(payload) >= 40:
+            # A buffer as iokitd gives one to a host on its own machine: memory of ours, handed over as a descriptor,
+            # which the host maps (the same pages, as on a Mac; what a record's BUF_WRITE then says is written here).
+            # Given copies instead, mtlvk does not draw what it draws for a running system.
+            buffer, length = struct.unpack_from("<QQ", payload)
+            fd = os.memfd_create("replay")
+            os.ftruncate(fd, max(1, length))
+            memory[buffer] = mmap.mmap(fd, max(1, length))
+            payload = struct.pack("<QQQQII", buffer, length, struct.unpack_from("<Q", payload, 16)[0], 0, 1, 1) + payload[40:]
+            sock.sendmsg([HEADER.pack(operation, len(payload), sequence) + payload], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))])
+            os.close(fd)
+            if sequence:
+                host.wait(lambda o, s, p: s == sequence and o & 0x80000000)
+            continue
+        if shared and operation == 12 and len(payload) >= 24:
+            buffer, offset, length = struct.unpack_from("<QQQ", payload)
+            if buffer in memory and offset + length <= len(memory[buffer]):
+                memory[buffer][offset : offset + length] = payload[24 : 24 + length]
+                continue
         host.send(operation, sequence, payload)
         if sequence:
             host.wait(lambda o, s, p: s == sequence and o & 0x80000000)
