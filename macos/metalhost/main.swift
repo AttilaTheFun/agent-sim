@@ -488,6 +488,7 @@ final class Host {
         if resolve != 0, let into = texture(resolve), into.label == nil { into.label = String(resolve, radix: 16) }
         a.texture = t; a.level = level; a.slice = slice; a.depthPlane = plane
         a.loadAction = cast(load, to: MTLLoadAction.self); a.storeAction = cast(store, to: MTLStoreAction.self)
+        if hexing, replaying, a.storeAction == .dontCare { a.storeAction = .store } // (to look at what a pass keeps only while it draws)
         if resolve != 0, let into = use(resolve, writes: true) { a.resolveTexture = into; a.resolveLevel = resolveLevel; a.resolveSlice = resolveSlice }
         return clear
     }
