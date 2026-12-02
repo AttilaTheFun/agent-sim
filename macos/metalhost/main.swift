@@ -139,6 +139,12 @@ final class Host {
     var uploaded: Set<UInt64> = []             // linked textures given their bytes for this command buffer
     var written: Set<UInt64> = []              // linked textures it draws or copies into
     var names: [UInt64: String] = [:]          // functions and pipelines, for what is said of a command buffer that fails
+    let check = ProcessInfo.processInfo.environment["METALHOST_CHECK"] != nil
+    var needs: [UInt64: [String]] = [:]        // a render pipeline -> the bindings its shaders use ("ft3", "v1", "fs0")
+    var bindingNames: [String: String] = [:]
+    var bound: Set<String> = []                // what the render pass being built has bound
+    var pipelineNow: UInt64 = 0
+    var told: Set<String> = []
     var story: [String] = []                   // the command buffer being built, in short
 
     init(device: MTLDevice, wire: Wire) { self.device = device; self.wire = wire }
@@ -377,7 +383,20 @@ final class Host {
             }
             if hasVertexDescriptor { d.vertexDescriptor = vertexDescriptor }
             do {
-                objects[id] = try device.makeRenderPipelineState(descriptor: d)
+                var reflection: MTLRenderPipelineReflection?
+                objects[id] = try device.makeRenderPipelineState(descriptor: d, options: check ? [.bindingInfo] : [], reflection: &reflection)
+                if let reflection {
+                    // what its shaders read, for the check at each draw (METALHOST_CHECK)
+                    var wanted: [String] = []
+                    for (stage, bindings) in [("v", reflection.vertexBindings), ("f", reflection.fragmentBindings)] {
+                        for b in bindings where b.isUsed {
+                            let kind = b.type == .texture ? "t" : b.type == .sampler ? "s" : b.type == .buffer ? "" : "?\(b.type.rawValue):"
+                            wanted.append("\(stage)\(kind)\(b.index)")
+                            bindingNames["\(id):\(stage)\(kind)\(b.index)"] = b.name
+                        }
+                    }
+                    needs[id] = wanted
+                }
                 names[id] = (names[vertex] ?? "?") + "+" + (names[fragment] ?? "-")
                 w.i32(0); w.u32(0); w.text("")
             } catch { w.i32(-1); w.u32(0); w.text("\(error)") }
@@ -523,6 +542,7 @@ final class Host {
                 if layers != 0 { pass.renderTargetArrayLength = layers }
                 if samples != 0 { pass.defaultRasterSampleCount = samples }
                 render = commands.makeRenderCommandEncoder(descriptor: pass)
+                bound = []
                 story.append("pass \(pass.colorAttachments[0].texture.map { "\($0.width)x\($0.height) format \($0.pixelFormat.rawValue)" } ?? "no color")")
             case 10: // CS_BEGIN
                 end()
@@ -572,9 +592,11 @@ final class Host {
             case 30:
                 let pipeline = c.u64()
                 story.append("render " + (names[pipeline] ?? "?"))
+                pipelineNow = pipeline
                 if let state = objects[pipeline] as? MTLRenderPipelineState { render?.setRenderPipelineState(state) }
             case 31:
                 let id = c.u64(), offset = c.int(), stage = c.u32(), index = Int(c.u32())
+                if buffer(id) != nil { bound.insert("\(stage == 0 ? "v" : "f")\(index)") } else { bound.remove("\(stage == 0 ? "v" : "f")\(index)") }
                 story.append("\(stage == 0 ? "v" : "f")\(index)=\(String(id, radix: 16))+\(offset)/\(buffer(id)?.length ?? -1)")
                 if stage == 0 { render?.setVertexBuffer(buffer(id), offset: offset, index: index) } else { render?.setFragmentBuffer(buffer(id), offset: offset, index: index) }
             case 32:
@@ -583,16 +605,19 @@ final class Host {
                 let bytes = c.bytes(length)
                 bytes.withUnsafeBytes {
                     guard let base = $0.baseAddress else { return }
+                    bound.insert("\(stage == 0 ? "v" : "f")\(index)")
                     if stage == 0 { render?.setVertexBytes(base, length: length, index: index) } else { render?.setFragmentBytes(base, length: length, index: index) }
                 }
             case 33:
                 let id = c.u64(), stage = c.u32(), index = Int(c.u32())
                 let t = id == 0 ? nil : use(id, writes: false)
+                if t != nil { bound.insert("\(stage == 0 ? "vt" : "ft")\(index)") } else { bound.remove("\(stage == 0 ? "vt" : "ft")\(index)") }
                 story.append("\(stage == 0 ? "vt" : "ft")\(index)=\(String(id, radix: 16)) \(t.map { "\($0.width)x\($0.height) f\($0.pixelFormat.rawValue) u\($0.usage.rawValue) s\($0.sampleCount)" } ?? "none")")
                 if stage == 0 { render?.setVertexTexture(t, index: index) } else { render?.setFragmentTexture(t, index: index) }
             case 34:
                 let id = c.u64(), stage = c.u32(), index = Int(c.u32()), hasClamps = c.u32() != 0, low = c.f32(), high = c.f32()
                 let sampler = objects[id] as? MTLSamplerState
+                if sampler != nil { bound.insert("\(stage == 0 ? "vs" : "fs")\(index)") } else { bound.remove("\(stage == 0 ? "vs" : "fs")\(index)") }
                 if hasClamps, let sampler {
                     if stage == 0 { render?.setVertexSamplerState(sampler, lodMinClamp: low, lodMaxClamp: high, index: index) }
                     else { render?.setFragmentSamplerState(sampler, lodMinClamp: low, lodMaxClamp: high, index: index) }
@@ -613,11 +638,13 @@ final class Host {
             case 45: render?.setDepthClipMode(cast(c.u32(), to: MTLDepthClipMode.self))
             case 46:
                 let primitive = cast(c.u32(), to: MTLPrimitiveType.self), start = Int(c.u32()), vertices = Int(c.u32()), instances = Int(c.u32()), base = Int(c.u32())
+                missing()
                 story.append("draw \(primitive.rawValue) \(start)+\(vertices) x\(instances) base \(base)")
                 render?.drawPrimitives(type: primitive, vertexStart: start, vertexCount: vertices, instanceCount: max(1, instances), baseInstance: base)
             case 47:
                 let primitive = cast(c.u32(), to: MTLPrimitiveType.self), indices = Int(c.u32()), type = cast(c.u32(), to: MTLIndexType.self), instances = Int(c.u32())
                 let indexBuffer = c.u64(), offset = c.int(), baseVertex = Int(c.i32()), baseInstance = Int(c.u32())
+                missing()
                 story.append("indexed \(primitive.rawValue) \(indices) type \(type.rawValue) x\(instances) in \(String(indexBuffer, radix: 16))+\(offset)/\(buffer(indexBuffer)?.length ?? -1) base \(baseVertex) \(baseInstance)")
                 if let b = buffer(indexBuffer) {
                     render?.drawIndexedPrimitives(type: primitive, indexCount: indices, indexType: type, indexBuffer: b, indexBufferOffset: offset,
@@ -665,6 +692,15 @@ final class Host {
             objects[queueID] = device.makeCommandQueue()
         }
         done(id, status: UInt32(commands.status.rawValue), error: UInt32((commands.error as NSError?)?.code ?? 0), start: commands.gpuStartTime, end: commands.gpuEndTime)
+    }
+
+    /// A draw whose shaders read what the pass has not bound: said once for each pipeline and set of bindings.
+    func missing() {
+        guard check, let wanted = needs[pipelineNow] else { return }
+        let absent = wanted.filter { !bound.contains($0) }
+        guard !absent.isEmpty else { return }
+        let line = "pipeline \(names[pipelineNow] ?? "?") draws without " + absent.map { "\($0) (\(bindingNames["\(pipelineNow):\($0)"] ?? "?"))" }.joined(separator: ", ") + "; bound: " + bound.sorted().joined(separator: " ")
+        if told.insert(line).inserted { complain(line) }
     }
 
     func done(_ id: UInt64, status: UInt32, error: UInt32, start: Double, end: Double) {
