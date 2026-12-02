@@ -492,6 +492,9 @@ final class Host {
         let queueID = r.u64(), id = r.u64()
         let count = Int(r.u32())
         _ = r.u32()
+        // METALHOST_ONLY=<n>: of a replay, only the command buffers of the program numbered n (the others' drawing,
+        // a desktop's that hangs the GPU for seconds, is not what is being looked at)
+        if let only = ProcessInfo.processInfo.environment["METALHOST_ONLY"].flatMap({ UInt64($0) }), id >> 40 != only { dumped += 1; return }
         guard let queue = objects[queueID] as? MTLCommandQueue, let commands = queue.makeCommandBuffer() else {
             done(id, status: 5, error: 1, start: 0, end: 0)
             return
