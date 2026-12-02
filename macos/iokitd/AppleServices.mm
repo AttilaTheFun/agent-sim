@@ -1259,9 +1259,34 @@ private:
 	// in a second plane, which SwiftUI's renderer draws its layers into; 552 to 555) are no formats of the host's:
 	// such a texture is one of 16-bit floats there, which holds the same values and more. Nothing reads its
 	// memory but the GPU, and a pipeline that draws into one is made for the same format (hostRenderPipeline).
-	static uint32_t hostFormat(uint32_t format)
+	// (A host that is Metal itself, macos/metalhost, has them: asked once, with a small texture of 550. There the
+	// format stays what the program asked for, and what it draws is rounded as on a Mac: an icon drawn through
+	// 16-bit floats instead differed from the Mac's by a level or two around every shape.)
+	uint32_t hostFormat(uint32_t format)
 	{
-		return format == 550 || (format >= 552 && format <= 555) ? 115 /* RGBA16Float */ : format;
+		if (!(format == 550 || (format >= 552 && format <= 555)))
+			return format;
+		MetalHost* to = host();
+		if (m_hostExtended < 0 && to)
+		{
+			vkmtl::TextureDescription d = {};
+			d.textureType = 2, d.pixelFormat = 550, d.width = 16, d.height = 16, d.depth = 1, d.mipmapLevelCount = 1, d.sampleCount = 1, d.arrayLength = 1;
+			d.resourceOptions = 0x20 /* private */, d.usage = 0x5 /* read, render target */;
+			uint64_t probe = m_hostBase | kHostTexture | 0xfffffffful;
+			vkmtl::Writer made;
+			made.u64(probe).put(&d, sizeof(d));
+			std::vector<uint8_t> answer;
+			m_hostExtended = to->call(vkmtl::kTextureNew, made.bytes, &answer) && answer.size() >= 4 && *(const int32_t*) answer.data() == 0;
+			if (m_hostExtended)
+			{
+				vkmtl::Writer gone;
+				gone.u64(probe);
+				to->send(vkmtl::kObjectDelete, gone.bytes);
+			}
+			if (getenv("IOKITD_TRACE"))
+				fprintf(stderr, "iokitd: the Metal host %s Apple's extended-range formats\n", m_hostExtended ? "has" : "has not");
+		}
+		return m_hostExtended > 0 ? format : 115 /* RGBA16Float */;
 	}
 
 	void hostPrivateTexture(uint32_t reference, const uint8_t* packed)
@@ -2568,6 +2593,7 @@ private:
 	struct Upload { uint32_t resource; uint64_t width, height, depth, bytes, stride; };
 	std::map<uint32_t, Upload> m_hostUploads;
 	std::map<uint32_t, uint32_t> m_hostPlanar; // a texture of a two-plane surface: the surface
+	int m_hostExtended = -1; // whether the host has Apple's extended-range formats: not asked yet, no, yes (hostFormat)
 	std::map<uint32_t, bool> m_hostDrawn; // a texture with uploads that the host has since drawn or copied into
 	struct BufferTexture { uint32_t resource; uint64_t offset, length; };
 	std::map<uint32_t, BufferTexture> m_bufferTextures; // (for the trace: where a texture over a buffer has its bytes)

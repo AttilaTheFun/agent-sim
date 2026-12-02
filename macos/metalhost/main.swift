@@ -198,7 +198,8 @@ final class Host {
         // command buffer as a hang. Every texture that can take the use gets it.)
         let raw = d.pixelFormat.rawValue
         let depthOrStencil = (raw >= 250 && raw <= 262)
-        if d.sampleCount == 1 && !depthOrStencil { d.usage.insert([.shaderRead, .shaderWrite]) }
+        let extendedRange = raw == 550 || (raw >= 552 && raw <= 555) // (no kernel writes those)
+        if d.sampleCount == 1 && !depthOrStencil && !extendedRange { d.usage.insert([.shaderRead, .shaderWrite]) }
         if swizzle != 0 { d.swizzle = channels(swizzle) }
         return d
     }
