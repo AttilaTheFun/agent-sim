@@ -2819,7 +2819,12 @@ static void sigsys(int sig, void* info, void* uc)
 		linux_syscall(1, 0, 0, 0, 0, 0, 94); // exit_group
 	}
 	set_tp(t->native_tp);
-	mirror_tsd(t);
+	// (Not for a thread's last call, bsdthread_terminate: a joinable thread wakes its joiner just before it, and the
+	// joiner, which on a Mac is then held until the thread is gone, here is not and may already have unmapped the
+	// thread's pthread_t, its TSD with it. Read then, clang died of signal 11 with nothing said, one compile in a few
+	// hundred when several ran side by side: its compiler thread, joined by the main one.)
+	if ((int) mc->x[16] != 361)
+		mirror_tsd(t);
 	if (verbose && !trace_terse)
 	{
 		backtrace_of_call((int) mc->x[16], mc);
