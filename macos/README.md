@@ -137,7 +137,9 @@ read too), `METALHOST_HEX=<command buffer>` (bound buffers' bytes and what the s
 `metalhost --replay <file>`: a run again in seconds without the container, `METALHOST_ONLY=<program>` for one
 program's command buffers (always: the desktop's own passes over its wallpaper's two-plane surface hang the GPU, and
 enough of them took a VM's GPU away until it was restarted), `METALHOST_LIMIT=<n>` to stop the `METALHOST_HEX`
-command buffer after n draws; a replay ends at that command buffer and keeps its working attachments. A record holds
+command buffer after n draws; a replay ends at that command buffer and keeps its working attachments. `METALHOST_PATCH=<file>`
+changes a bound buffer's bytes before a draw (lines of `<command buffer> <draw> <slot> <offset> <hex bytes>`), for
+trying a recorded pipeline with inputs of one's choosing. A record holds
 Apple's shaders: it stays in the lease it was made in.
 
 **Known faults** (2026-12-01). HEIF pictures decode (`sips` on a `.heic`, in a booted system: the decoder is an XPC service) but for a
