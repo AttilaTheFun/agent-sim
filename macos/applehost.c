@@ -203,6 +203,27 @@ static void timers_to_nanoseconds(void* list, long count)
 	}
 }
 
+// What ends a process from here, or ends process 1, said where it outlives the container's boot: the lease's own
+// /tmp/applehost-last-words.log (a boot that dies in its first seconds otherwise leaves nothing: launchd's standard
+// error goes nowhere).
+static void last_words(const char* format, ...)
+{
+	char line[512];
+	va_list list;
+	va_start(list, format);
+	int n = vsnprintf(line, sizeof(line), format, list);
+	va_end(list);
+	if (n <= 0)
+		return;
+	if (n > (int) sizeof(line) - 1)
+		n = sizeof(line) - 1;
+	long fd = linux_syscall(-100, (long) "/tmp/applehost-last-words.log", 02101 /* write, create, append */, 0644, 0, 0, 56 /* openat */);
+	if (fd < 0)
+		return;
+	linux_syscall(fd, (long) line, n, 0, 0, 0, 64 /* write */);
+	linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
+}
+
 static inline void mirror_tsd(const struct thread_entry* t)
 {
 	const uint64_t* apple = (const uint64_t*) t->apple_tsd;
@@ -1445,6 +1466,7 @@ static struct thread_entry* adopt(uint64_t self, uint64_t apple_tsd)
 	if (!t)
 	{
 		LOG("applehost: too many threads\n");
+		last_words("process %ld: too many threads: the process is ended\n", linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */));
 		linux_syscall(71, 0, 0, 0, 0, 0, 94);
 	}
 	uint64_t tp = get_tp();
@@ -1820,6 +1842,23 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 		reap_orphans();
 	if (process_one && (nr == 2 || nr == 66))
 		__atomic_add_fetch(&launchd_starting, 1, __ATOMIC_ACQUIRE);
+	if (process_one && nr == 1)
+	{
+		// process 1 leaves: with it the whole system. Who asked, by the return addresses up its stack.
+		char from[256] = "";
+		int at = 0;
+		uint64_t fp = mc->x[29];
+		for (int i = 0; i < 10 && fp > 0x1000 && !(fp & 7) && at < (int) sizeof(from) - 24; i++)
+		{
+			const uint64_t* frame = (const uint64_t*) fp;
+			at += snprintf(from + at, sizeof(from) - at, " 0x%llx", (unsigned long long) (frame[1] & 0x0000ffffffffffffull));
+			if (frame[0] <= fp)
+				break;
+			fp = frame[0];
+		}
+		last_words("process 1 exits with status %ld, from 0x%llx (lr 0x%llx), called from%s\n", args[0], (unsigned long long) (mc->pc - 4),
+			(unsigned long long) (mc->x[30] & 0x0000ffffffffffffull), from);
+	}
 	if (nr == 0) // syscall(2): the number is the first argument
 	{
 		nr = args[0];
@@ -3033,6 +3072,8 @@ static void sigsys(int sig, void* info, void* uc)
 	if (!t)
 	{
 		LOG("applehost: a system call from a thread applehost does not know (Linux thread %ld)\n", tid);
+		last_words("process %ld: a system call (%d) from a thread applehost does not know (Linux thread %ld), pc 0x%llx: the process is ended\n",
+			linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), (int) mc->x[16], tid, (unsigned long long) mc->pc);
 		linux_syscall(1, 0, 0, 0, 0, 0, 94); // exit_group
 	}
 	set_tp(t->native_tp);
