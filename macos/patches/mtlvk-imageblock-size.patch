@@ -1,0 +1,45 @@
+mtlvk: a compute encoder's imageblock size
+
+mtlvk's protocol had no command for setImageblockWidth:height:, so a kernel with an imageblock ran at the encoder's
+1 by 1. CoreAnimation's blurs and CoreImage's kernels in the iOS simulator set 32 by 32 or 16 by 32: their first
+dispatch wrote past the workgroup's memory in lavapipe and mtlvk stopped ("corrupted size vs. prev_size"). Command 23
+carries the size to metal2vulkan's set_imageblock_size. macos/iokitd sends it; apply with `git -C ~/x86sim apply`,
+then `cargo build --release` in linux/mtlvk.
+
+diff --git a/linux/mtlvk/src/conn.rs b/linux/mtlvk/src/conn.rs
+index 1030b527..140bb10a 100644
+--- a/linux/mtlvk/src/conn.rs
++++ b/linux/mtlvk/src/conn.rs
+@@ -1410,7 +1410,7 @@ impl State {
+                     }
+                     dump_targets.clear();
+                 }
+-                C_CS_PIPELINE..=C_CS_USE | C_CS_BUFFER_OFFSET | C_CS_DISPATCH_INDIRECT => {
++                C_CS_PIPELINE..=C_CS_USE | C_CS_BUFFER_OFFSET | C_CS_DISPATCH_INDIRECT | C_CS_IMAGEBLOCK => {
+                     if dump_dir.is_some() && std::env::var_os("MTLVK_DUMP_IDS").is_none() && std::env::var_os("MTLVK_DUMP_RESOLVES").is_none() {
+                         self.dump_compute_command(id, kind, body, &mut dump_targets);
+                     }
+@@ -1696,6 +1696,10 @@ impl State {
+                 let (len, index) = (c.u32(), c.u32());
+                 enc.set_threadgroup_memory_length(len, index).map_err(e)?;
+             }
++            C_CS_IMAGEBLOCK => {
++                let (width, height) = (c.u32(), c.u32());
++                enc.set_imageblock_size(width, height).map_err(e)?;
++            }
+             C_CS_DISPATCH => {
+                 let (k, _) = (c.u32(), c.u32());
+                 let grid = origin3(c.u64(), c.u64(), c.u64());
+diff --git a/linux/mtlvk/src/proto.rs b/linux/mtlvk/src/proto.rs
+index ff9e283f..b8ea9da7 100644
+--- a/linux/mtlvk/src/proto.rs
++++ b/linux/mtlvk/src/proto.rs
+@@ -52,6 +52,8 @@ pub const C_CS_USE: u32 = 19;
+ pub const C_CS_END: u32 = 20;
+ pub const C_CS_BUFFER_OFFSET: u32 = 21;
+ pub const C_CS_DISPATCH_INDIRECT: u32 = 22;
++/// agent-sim: setImageblockWidth:height: {u32 width, u32 height} (1 by 1 until set, as the encoder starts)
++pub const C_CS_IMAGEBLOCK: u32 = 23;
+ pub const C_RE_PIPELINE: u32 = 30;
+ pub const C_RE_BUFFER: u32 = 31;
+ pub const C_RE_BYTES: u32 = 32;
