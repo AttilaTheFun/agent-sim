@@ -151,7 +151,12 @@ of 255" of the finished icon). The first passes' difference is all on path edges
 measured: an Apple GPU divides `float`s under fast math as `x` times its own reciprocal of `y`, and that reciprocal
 is an approximation (of all 2^23 mantissas, one unit above the correctly rounded value in 859,417 and one below in
 8,757; the same at every exponent and sign; no estimate-and-Newton form fits it). metal2vulkan emits one correctly
-rounded division there. Matching it takes that reciprocal as a table measured on a Mac; nothing here does yet, and
+rounded division there. Measured the same way since (by the Apple Cross session, 2026-12-03): on `half`, exp2, exp,
+rsqrt, sqrt, log2 and 1/x are correctly rounded (one or two inputs of 65,536 aside) and a/b is the half of the
+`float` division; on `float`, exp(x) is exp2(x * 1.44269504f), exp2 is 2^floor(x) times a table of the fraction's
+2^23 values (one unit above the rounded value in 36% of them, never below), sqrt(x) is x * rsqrt(x) rounded once,
+and rsqrt is correctly rounded in 95.6% (one unit off otherwise). Matching the division takes that reciprocal as a
+table measured on a Mac; nothing here does yet, and
 the later passes' differences (blending and dither arithmetic on halves) are not looked at.
 
 **Known faults** (2026-12-01). HEIF pictures decode (`sips` on a `.heic`, in a booted system: the decoder is an XPC service) but for a
