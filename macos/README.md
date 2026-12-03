@@ -119,7 +119,10 @@ path over that interface; IPv4 only, and none of the kernel's flows or policies.
 3.5 GB instead of 390 and 7 GB, actool renders the same bytes, and the whole build, every dependency fetched by name
 into empty caches, takes about eight minutes (run it with `sudo -u <user> -H`). Not there: bazelisk, which downloads
 Bazel and then waits for ever on its socket (Go's network poller on this kqueue); put Bazel's own binary at
-`/usr/local/bin/bazel`. Xcode alone is enough (no simulator runtime).
+`/usr/local/bin/bazel`. codesign signs there as on a Mac, ad hoc and with an identity imported into a file
+keychain (`security create-keychain`, `unlock-keychain`, `import`, `set-key-partition-list`): the same app and
+certificate give the same CDHash on both, and an ad hoc signature the same bytes. Xcode alone is enough (no simulator
+runtime).
 
 **Metal itself as the GPU's host** (2026-12-02; `metalhost/`). mtlvk draws on Vulkan; for what a Mac draws, bit for
 bit, iokitd's commands go to a Mac's Metal instead:
