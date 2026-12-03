@@ -3071,6 +3071,33 @@ static void sigsys(int sig, void* info, void* uc)
 	struct thread_entry* t = thread_entry(tid, false);
 	if (!t)
 	{
+		// A process forked inside the emulation (posix_spawn's child, between its fork and its exec) has one thread,
+		// with a new Linux ID, and is not told here as fork's child is. It makes no call of Apple's code as a rule;
+		// when it does (a signal's handler run there, a callback), it is the thread that forked: the one whose TSD
+		// the thread register still holds. Ended instead, as an unknown thread, a job launchd had just started was
+		// gone with status 1 before it began, and one boot in some twenty went down with it.
+		uint64_t tp = get_tp();
+		for (unsigned i = 0; i < THREADS && !t; i++)
+		{
+			if (threads[i].tid && threads[i].apple_tsd == tp && tp)
+			{
+				struct thread_entry* child = thread_entry(tid, true);
+				if (child)
+				{
+					child->native_tp = threads[i].native_tp;
+					child->apple_tsd = threads[i].apple_tsd;
+					child->kernel_tsd = threads[i].kernel_tsd;
+					t = child;
+					static int said;
+					if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 4)
+						last_words("process %ld: call %d from a forked child's thread (Linux thread %ld, pc 0x%llx): taken for the thread that forked\n",
+							linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), (int) mc->x[16], tid, (unsigned long long) mc->pc);
+				}
+			}
+		}
+	}
+	if (!t)
+	{
 		LOG("applehost: a system call from a thread applehost does not know (Linux thread %ld)\n", tid);
 		last_words("process %ld: a system call (%d) from a thread applehost does not know (Linux thread %ld), pc 0x%llx: the process is ended\n",
 			linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), (int) mc->x[16], tid, (unsigned long long) mc->pc);
