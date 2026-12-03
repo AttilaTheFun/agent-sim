@@ -3099,8 +3099,24 @@ static void sigsys(int sig, void* info, void* uc)
 	if (!t)
 	{
 		LOG("applehost: a system call from a thread applehost does not know (Linux thread %ld)\n", tid);
-		last_words("process %ld: a system call (%d) from a thread applehost does not know (Linux thread %ld), pc 0x%llx: the process is ended\n",
-			linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), (int) mc->x[16], tid, (unsigned long long) mc->pc);
+		{
+			// (which program, whose child, how many threads the table knows, what the thread register holds)
+			char program[160] = "?";
+			long fd = linux_syscall(-100, (long) "/proc/self/cmdline", 0, 0, 0, 0, 56 /* openat */);
+			long n = fd >= 0 ? linux_syscall(fd, (long) program, sizeof(program) - 1, 0, 0, 0, 63 /* read */) : 0;
+			if (fd >= 0)
+				linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
+			for (long i = 0; i + 1 < n; i++)
+				if (!program[i])
+					program[i] = ' ';
+			program[n > 0 ? n : 1] = 0;
+			int known = 0;
+			for (unsigned i = 0; i < THREADS; i++)
+				known += threads[i].tid != 0;
+			last_words("process %ld (parent %ld; %s): a system call (%d) from a thread applehost does not know (Linux thread %ld; %d known; thread register 0x%llx), pc 0x%llx lr 0x%llx: the process is ended\n",
+				linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), linux_syscall(0, 0, 0, 0, 0, 0, 173 /* getppid */), program, (int) mc->x[16], tid, known,
+				(unsigned long long) get_tp(), (unsigned long long) mc->pc, (unsigned long long) (mc->x[30] & 0x0000ffffffffffffull));
+		}
 		linux_syscall(1, 0, 0, 0, 0, 0, 94); // exit_group
 	}
 	set_tp(t->native_tp);
