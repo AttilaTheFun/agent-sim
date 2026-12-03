@@ -3098,6 +3098,27 @@ static void sigsys(int sig, void* info, void* uc)
 	}
 	if (!t)
 	{
+		// And a thread of the kernel side's own (Darling's libpthread: its helpers, which no hook adopts) now and then
+		// makes a call through Apple's library, whose `close` or `write` its code was bound to: fseventsd's and the
+		// display daemon's did within seconds of some boots, one in twenty-five, and ended as unknown threads their
+		// processes went and the boot with them. Such a thread has one thread register for both sides: its call is
+		// served with that, nothing switched.
+		struct thread_entry* own = thread_entry(tid, true);
+		if (own)
+		{
+			own->native_tp = own->apple_tsd = get_tp();
+			own->kernel_tsd = NULL;
+			own->wq_self = own->wq_stack = 0;
+			t = own;
+			static int said_own;
+			if (__atomic_fetch_add(&said_own, 1, __ATOMIC_RELAXED) < 2)
+				last_words("process %ld: call %d from a thread of the kernel side's own (Linux thread %ld, pc 0x%llx, lr 0x%llx): served as it is\n",
+					linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */), (int) mc->x[16], tid, (unsigned long long) mc->pc,
+					(unsigned long long) (mc->x[30] & 0x0000ffffffffffffull));
+		}
+	}
+	if (!t)
+	{
 		LOG("applehost: a system call from a thread applehost does not know (Linux thread %ld)\n", tid);
 		{
 			// (which program, whose child, how many threads the table knows, what the thread register holds)
