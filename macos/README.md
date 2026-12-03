@@ -1,5 +1,8 @@
 # macOS userland in a Linux container (work in progress)
 
+**Moved (2026-12-03): this work lives in [AttilaTheFun/juicebox](https://github.com/AttilaTheFun/juicebox) now, with this
+directory's history. What is here is where it stood at the move and is no longer kept up.**
+
 Apple's own macOS programs (arm64e, from Apple's restore image), with Apple's dyld and Apple's dyld shared cache,
 running on arm64 Linux: Darling serves them as their kernel. Nothing of Apple's is in this repository; the root is
 made on the machine from Apple's download (`make-root.sh`).
