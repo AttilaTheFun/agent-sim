@@ -115,7 +115,11 @@ Compiles run side by side (a clean build of Visor, 677 actions on 8 cores, takes
 `boot.sh` makes is what lets clang lock the module cache. Names resolve (getaddrinfo, curl, git and Bazel's
 downloader over HTTPS): `boot.sh` says the container's interface, router and name servers to configd, and applehost
 answers NECP (the kernel's side of Network.framework's paths, which mDNSResponder asks its servers over) with one
-path over that interface; IPv4 only, and none of the kernel's flows or policies. Xcode alone is enough (no simulator runtime).
+path over that interface; IPv4 only, and none of the kernel's flows or policies. A build needs no desktop: without `--autologin` (no `/private/etc/kcpassword`) the system is some 180 processes and
+3.5 GB instead of 390 and 7 GB, actool renders the same bytes, and the whole build, every dependency fetched by name
+into empty caches, takes about eight minutes (run it with `sudo -u <user> -H`). Not there: bazelisk, which downloads
+Bazel and then waits for ever on its socket (Go's network poller on this kqueue); put Bazel's own binary at
+`/usr/local/bin/bazel`. Xcode alone is enough (no simulator runtime).
 
 **Metal itself as the GPU's host** (2026-12-02; `metalhost/`). mtlvk draws on Vulkan; for what a Mac draws, bit for
 bit, iokitd's commands go to a Mac's Metal instead:
