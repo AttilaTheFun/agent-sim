@@ -2947,6 +2947,15 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				linux_syscall(0, 0, 0, 0, 0, 0, 173 /* getppid */), linux_syscall(0, 0, 0, 0, 0, 0, 155 /* getpgid */), program, args[1], args[0],
 				(unsigned long long) (mc->x[30] & 0x0000ffffffffffffull));
 		}
+		// launchd ends what is left of a job by its process group, which it reads when the job's process is gone;
+		// for one that has just crashed (netbiosd, some boots) the group read is 0, and `kill(0, SIGTERM)` is
+		// launchd's own group: itself and every daemon it started. "System shutdown initiated by kernel - launchd
+		// got a SIGTERM", six seconds into one boot in thirty. There is no group 0 to end: no such process.
+		if (process_one && args[0] == 0)
+		{
+			ret = -3; // ESRCH
+			break;
+		}
 		ret = bsd(nr, args);
 		break;
 	case SYS_pipe:
