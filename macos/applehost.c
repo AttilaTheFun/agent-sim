@@ -2929,6 +2929,26 @@ static void unix_syscall(struct linux_mcontext* mc, struct thread_entry* t)
 				LOG("applehost[%d]: policy \"%.24s\" call %ld = %ld\n", trace_pid, (const char*) args[0], args[1], ret);
 		}
 		break;
+	case 37: // kill(pid, signal, posix)
+		// (who ends the system: a SIGTERM or SIGKILL for process 1, for the caller's whole group or for everyone, said
+		// in the last words. launchd takes a SIGTERM for "System shutdown initiated by kernel" and shuts down.)
+		if ((args[1] == 15 || args[1] == 9) && args[0] <= 1)
+		{
+			char program[160] = "?";
+			long fd = linux_syscall(-100, (long) "/proc/self/cmdline", 0, 0, 0, 0, 56 /* openat */);
+			long n = fd >= 0 ? linux_syscall(fd, (long) program, sizeof(program) - 1, 0, 0, 0, 63 /* read */) : 0;
+			if (fd >= 0)
+				linux_syscall(fd, 0, 0, 0, 0, 0, 57 /* close */);
+			for (long i = 0; i + 1 < n; i++)
+				if (!program[i])
+					program[i] = ' ';
+			program[n > 0 ? n : 1] = 0;
+			last_words("process %ld (parent %ld, group %ld; %s) sends signal %ld to %ld, from 0x%llx\n", linux_syscall(0, 0, 0, 0, 0, 0, 172 /* getpid */),
+				linux_syscall(0, 0, 0, 0, 0, 0, 173 /* getppid */), linux_syscall(0, 0, 0, 0, 0, 0, 155 /* getpgid */), program, args[1], args[0],
+				(unsigned long long) (mc->x[30] & 0x0000ffffffffffffull));
+		}
+		ret = bsd(nr, args);
+		break;
 	case SYS_pipe:
 	{
 		// XNU answers both descriptors in registers
