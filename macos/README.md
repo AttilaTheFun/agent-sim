@@ -142,6 +142,18 @@ changes a bound buffer's bytes before a draw (lines of `<command buffer> <draw> 
 trying a recorded pipeline with inputs of one's choosing. A record holds
 Apple's shaders: it stays in the lease it was made in.
 
+**mtlvk on lavapipe against Metal, pass by pass** (2026-12-03). `metalhost/replay.py` plays one recorded run
+(`RELAY_RECORD=<file>` on the relay) into either host and reads every pass back through the protocol; `compare` says
+where two hosts' dumps differ. For Visor's icon (119 passes) no pass is equal and none is far off: the first passes
+differ in 0.002 to 0.3% of their values by one unit in the last place of a half, a jump flood turns that into other
+seeds winning ties, and the final composite differs by a few such units in 43% of its pixels (the "within 2 levels
+of 255" of the finished icon). The first passes' difference is all on path edges of inexact slope, and its cause is
+measured: an Apple GPU divides `float`s under fast math as `x` times its own reciprocal of `y`, and that reciprocal
+is an approximation (of all 2^23 mantissas, one unit above the correctly rounded value in 859,417 and one below in
+8,757; the same at every exponent and sign; no estimate-and-Newton form fits it). metal2vulkan emits one correctly
+rounded division there. Matching it takes that reciprocal as a table measured on a Mac; nothing here does yet, and
+the later passes' differences (blending and dither arithmetic on halves) are not looked at.
+
 **Known faults** (2026-12-01). HEIF pictures decode (`sips` on a `.heic`, in a booted system: the decoder is an XPC service) but for a
 band at the bottom of a large one. In the simulator: home-screen icons are the generic placeholder (the grid; the Mac's
 own icon service draws real icons since command buffers submitted several at once are run),
